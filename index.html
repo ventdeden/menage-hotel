@@ -33,6 +33,7 @@
     --danger: #C1443A;
     --released: #FFD9A8;
     --released-ink: #8A4B06;
+    --unavailable: #454C52;
     --radius: 14px;
     --mono: 'SFMono-Regular', 'Roboto Mono', Consolas, Menlo, monospace;
     --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif;
@@ -173,6 +174,28 @@
   .room-card.is-done .pill.pink{background:var(--blanc);color:var(--blanc-ink);box-shadow:0 0 0 1.5px rgba(255,255,255,.7);}
   .room-card.is-done .check-mark.done{background:#fff;border-color:#fff;color:var(--done);}
   .room-card.is-done::before{border-color:var(--done);}
+  .room-card.is-unavailable{background:var(--unavailable);border-color:var(--unavailable);opacity:1;}
+  .room-card.is-unavailable .room-num, .room-card.is-unavailable .room-sub{color:#fff;}
+  .room-card.is-unavailable .pill{background:rgba(255,255,255,.28);color:#fff;}
+  .room-card.is-unavailable .pill.yellow{background:var(--recouche);color:var(--recouche-ink);box-shadow:0 0 0 1.5px rgba(255,255,255,.7);}
+  .room-card.is-unavailable .pill.pink{background:var(--blanc);color:var(--blanc-ink);box-shadow:0 0 0 1.5px rgba(255,255,255,.7);}
+  .room-card.is-unavailable::before{border-color:var(--unavailable);}
+  .room-card.is-unavailable .self-assign-btn{color:#fff;border-color:#fff;background:transparent;}
+  .room-card.is-unavailable .self-assign-btn:hover{background:#fff;color:var(--unavailable);}
+  .room-card.is-unavailable .tech-issue-btn{color:#fff;border-color:#fff;background:transparent;}
+  .room-card.is-unavailable .tech-issue-btn:hover{background:#fff;color:#C0392B;}
+  .room-card.is-unavailable .note-toggle, .room-card.is-unavailable .note-content{background:rgba(255,255,255,.9);color:#7A5D0A;}
+  .check-mark.unavailable{background:#fff;border-color:#fff;color:var(--unavailable);}
+  .unavailable-btn{
+    display:inline-block;margin-top:4px;margin-left:6px;font-size:10.5px;font-weight:700;
+    color:var(--unavailable);background:#fff;border:1px solid var(--unavailable);border-radius:999px;
+    padding:3px 8px;cursor:pointer;
+  }
+  .unavailable-btn:hover{background:var(--unavailable);color:#fff;}
+  .unavailable-btn.remove{background:var(--unavailable);color:#fff;}
+  .unavailable-btn.remove:hover{background:#fff;color:var(--unavailable);}
+  .room-card.is-unavailable .unavailable-btn{color:#fff;border-color:#fff;background:transparent;}
+  .room-card.is-unavailable .unavailable-btn:hover{background:#fff;color:var(--unavailable);}
   .room-card.selected{outline:2px solid var(--navy);outline-offset:2px;}
   .room-card.is-released{box-shadow:0 0 0 2px var(--released) inset;}
   .room-card.is-released::after{
@@ -369,12 +392,18 @@ function buildDefaultRooms(){
       rooms[String(n)] = {
         building: b.letter,
         type: null,        // 'recouche' | 'blanc' | null
-        status: 'todo',     // 'todo' | 'done'
+        status: 'todo',     // 'todo' | 'done' | 'unavailable'
         assignedTo: [],     // array of staff ids (assignation d'origine faite par la réception/admin)
         doneBy: null,       // staff name (snapshot)
         doneById: null,     // staff id de la personne qui a effectivement fait la chambre
         doneAt: null,       // ISO string
         released: false,    // true = chambre libérée par le client, accessible au ménage
+        // Chambre "indisponible" (hors service) : contrairement aux autres champs, ce statut
+        // n'est PAS réinitialisé à chaque nouvelle journée. Il reste actif tant qu'une équipe
+        // (réception/admin ou ménage) ne le change pas explicitement.
+        unavailableBy: null,   // nom (snapshot) de la personne qui a marqué la chambre indisponible
+        unavailableById: null, // id de cette personne (staff), ou null si marqué par l'admin
+        unavailableAt: null,   // ISO string
         techIssue: null,     // texte du problème technique signalé, ou null si aucun
         linenCollected: false,   // true = le linge a été collecté (équipe collecte du linge)
         linenCollectedBy: null,  // nom (snapshot) de la personne qui a collecté le linge
@@ -1030,6 +1059,7 @@ function renderAdminDashboard(app, role){
         <span><i style="background:#E7EAE7"></i> Type non défini</span>
         <span><i style="background:var(--released)"></i> Chambre libérée (accessible)</span>
         <span><i style="background:var(--done)"></i> Chambre prête</span>
+        <span><i style="background:var(--unavailable)"></i> Indisponible (hors service)</span>
       </div>
 
       <div class="toolbar">
@@ -1467,18 +1497,28 @@ async function pruneHistory(){
 async function performResetDay(){
   await archiveDayIntoHistory();
   Object.keys(STATE.rooms).forEach(num=>{
-    STATE.rooms[num].status='todo';
-    STATE.rooms[num].type=null;
-    STATE.rooms[num].assignedTo=[];
-    STATE.rooms[num].doneBy=null;
-    STATE.rooms[num].doneById=null;
-    STATE.rooms[num].doneAt=null;
-    STATE.rooms[num].released=false;
-    STATE.rooms[num].linenCollected=false;
-    STATE.rooms[num].linenCollectedBy=null;
-    STATE.rooms[num].linenCollectedById=null;
-    STATE.rooms[num].linenCollectedAt=null;
-    STATE.rooms[num].receptionNote=null;
+    const room = STATE.rooms[num];
+    // Une chambre "indisponible" n'a pas été mise prête : son statut est conservé tel quel
+    // pour la journée suivante (ainsi que le motif/qui l'a marquée), jusqu'à ce qu'une équipe
+    // la remette explicitement à disposition. Tous les autres statuts repartent à "à faire".
+    const keepUnavailable = room.status === 'unavailable';
+    room.status = keepUnavailable ? 'unavailable' : 'todo';
+    room.type=null;
+    room.assignedTo=[];
+    room.doneBy=null;
+    room.doneById=null;
+    room.doneAt=null;
+    room.released=false;
+    room.linenCollected=false;
+    room.linenCollectedBy=null;
+    room.linenCollectedById=null;
+    room.linenCollectedAt=null;
+    room.receptionNote=null;
+    if(!keepUnavailable){
+      room.unavailableBy=null;
+      room.unavailableById=null;
+      room.unavailableAt=null;
+    }
   });
   STATE.lastResetISO = new Date().toISOString();
   SELECTED_ROOMS.clear();
@@ -1598,6 +1638,20 @@ function renderRoomGroups(container, groups, {isAdmin, mode, roomsSource}){
           onRemoveTechIssue(num);
         };
       }
+      const unavailableOnBtn = card.querySelector('[data-unavailable-on]');
+      if(unavailableOnBtn){
+        unavailableOnBtn.onclick = (e)=>{
+          e.stopPropagation();
+          onToggleUnavailable(num);
+        };
+      }
+      const unavailableOffBtn = card.querySelector('[data-unavailable-off]');
+      if(unavailableOffBtn){
+        unavailableOffBtn.onclick = (e)=>{
+          e.stopPropagation();
+          onToggleUnavailable(num);
+        };
+      }
       const noteToggleBtn = card.querySelector('[data-note-toggle]');
       if(noteToggleBtn){
         noteToggleBtn.onclick = (e)=>{
@@ -1616,6 +1670,7 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
   const r = roomOverride || STATE.rooms[num];
   const typeClass = r.type==='recouche' ? 'type-recouche' : r.type==='blanc' ? 'type-blanc' : '';
   const doneClass = (mode!=='linen' && r.status==='done') ? 'is-done' : '';
+  const unavailableClass = (mode!=='linen' && r.status==='unavailable') ? 'is-unavailable' : '';
   const collectedClass = mode==='linen' ? (r.linenCollected ? 'is-collected' : '') : (r.linenCollected ? 'is-linen-collected' : '');
   const releasedClass = (r.released && r.status!=='done') ? 'is-released' : '';
   const issueClass = r.techIssue ? 'has-issue' : '';
@@ -1632,6 +1687,8 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
       : 'Linge à collecter';
   } else if(r.status==='done'){
     sub = `✓ ${escapeHtml(r.doneBy||'')} · ${timeStr(r.doneAt)}`;
+  } else if(r.status==='unavailable'){
+    sub = `Indisponible${r.unavailableBy ? ' · '+escapeHtml(r.unavailableBy) : ''}`;
   } else if(assignedNames.length){
     sub = `→ ${escapeHtml(assignedNames.join(', '))}`;
   } else {
@@ -1650,6 +1707,12 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
       ? `<button type="button" class="tech-issue-btn remove" data-issue-remove="${num}">⚠ Retirer le problème technique</button>`
       : `<button type="button" class="tech-issue-btn" data-issue-report="${num}">Signaler un problème technique</button>`;
   }
+  let unavailableBtn = '';
+  if(!historic && mode==='staff' && !SELECT_MODE && r.status!=='done'){
+    unavailableBtn = r.status==='unavailable'
+      ? `<button type="button" class="unavailable-btn remove" data-unavailable-off="${num}">Rendre disponible</button>`
+      : `<button type="button" class="unavailable-btn" data-unavailable-on="${num}">Marquer indisponible</button>`;
+  }
   let noteDropdown = '';
   if(r.receptionNote){
     if(historic){
@@ -1665,11 +1728,12 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
       `;
     }
   }
-  const checkMarkDone = mode==='linen' ? r.linenCollected : r.status==='done';
-  const checkMarkClass = mode==='linen' ? (r.linenCollected ? 'collected' : '') : (r.status==='done' ? 'done' : '');
+  const checkMarkDone = mode==='linen' ? r.linenCollected : (r.status==='done' || r.status==='unavailable');
+  const checkMarkClass = mode==='linen' ? (r.linenCollected ? 'collected' : '') : (r.status==='done' ? 'done' : r.status==='unavailable' ? 'unavailable' : '');
+  const checkMarkSymbol = mode==='linen' ? (r.linenCollected?'✓':'') : (r.status==='done' ? '✓' : r.status==='unavailable' ? '⊘' : '');
   const cardStateClasses = historic ? 'history-static' : `${selClass} ${SELECTED_ROOMS.has(num)?'selected':''}`;
   return `
-    <div class="room-card ${typeClass} ${doneClass} ${collectedClass} ${releasedClass} ${issueClass} ${cardStateClasses}" data-room="${num}">
+    <div class="room-card ${typeClass} ${doneClass} ${unavailableClass} ${collectedClass} ${releasedClass} ${issueClass} ${cardStateClasses}" data-room="${num}">
       ${!historic ? `<div class="select-box ${selectedOn}">✓</div>` : ''}
       ${mode!=='linen' ? linenFlag : ''}
       <div>
@@ -1678,11 +1742,12 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
         ${(mode!=='linen' && r.techIssue) ? `<div class="issue-pill" title="${escapeHtml(r.techIssue)}">⚠ ${escapeHtml(r.techIssue)}</div>` : ''}
         ${selfAssignBtn}
         ${issueBtn}
+        ${unavailableBtn}
         ${noteDropdown}
       </div>
       <div class="room-foot">
         ${r.type==='recouche' ? '<span class="pill yellow">Recouche</span>' : r.type==='blanc' ? '<span class="pill pink">À blanc</span>' : '<span class="pill neutral">—</span>'}
-        <div class="check-mark ${checkMarkClass}">${checkMarkDone?'✓':''}</div>
+        <div class="check-mark ${checkMarkClass}">${checkMarkSymbol}</div>
       </div>
     </div>
   `;
@@ -1758,8 +1823,10 @@ function renderModal(){
         <div class="type-row">
           <button class="type-opt neutral ${r.status==='todo'?'active':''}" data-status="todo">À faire</button>
           <button class="type-opt neutral ${r.status==='done'?'active':''}" data-status="done" style="${r.status==='done'?'background:#DCEFE2;border-color:#3D8C63;color:#256b41;':''}">Prête</button>
+          <button class="type-opt neutral ${r.status==='unavailable'?'active':''}" data-status="unavailable" style="${r.status==='unavailable'?'background:var(--unavailable);border-color:var(--unavailable);color:#fff;':''}">Indisponible</button>
         </div>
         ${r.status==='done' ? `<div class="info-line">Faite par ${escapeHtml(r.doneBy||'')} à ${timeStr(r.doneAt)}</div>` : ''}
+        ${r.status==='unavailable' ? `<div class="info-line">Marquée indisponible par ${escapeHtml(r.unavailableBy||'')} à ${timeStr(r.unavailableAt)}. Ce statut est conservé d'un jour à l'autre tant qu'il n'est pas changé.</div>` : ''}
 
         <div class="group-label">Accès chambre</div>
         <div class="type-row">
@@ -1876,8 +1943,15 @@ function renderModal(){
           r.doneBy = 'Admin';
           r.doneById = null;
           r.doneAt = new Date().toISOString();
+          r.unavailableBy = null; r.unavailableById = null; r.unavailableAt = null;
+        } else if(st==='unavailable'){
+          r.doneBy = null; r.doneById = null; r.doneAt = null;
+          r.unavailableBy = 'Admin';
+          r.unavailableById = null;
+          r.unavailableAt = new Date().toISOString();
         } else {
           r.doneBy = null; r.doneById = null; r.doneAt = null;
+          r.unavailableBy = null; r.unavailableById = null; r.unavailableAt = null;
         }
         await saveAndRender();
         renderModal();
@@ -1964,6 +2038,7 @@ function renderStaffDashboard(app){
         <span><i style="background:var(--blanc)"></i> À blanc (client part)</span>
         <span><i style="background:var(--released)"></i> Libérée (accès autorisé)</span>
         <span><i style="background:var(--done)"></i> Prête</span>
+        <span><i style="background:var(--unavailable)"></i> Indisponible (hors service)</span>
       </div>
 
       <div class="filter-tabs">
@@ -2051,6 +2126,11 @@ async function onStaffRoomClick(num){
   r.assignedTo = ensureArray(r.assignedTo);
   const iAmAssigned = r.assignedTo.includes(CURRENT_STAFF.id);
 
+  if(r.status==='unavailable'){
+    showToast('Chambre indisponible. Utilisez le bouton "Rendre disponible" pour la réactiver.');
+    return;
+  }
+
   if(r.status==='done'){
     const iDidIt = r.doneById === CURRENT_STAFF.id;
     // Peut annuler : la personne assignée à l'origine, celle qui l'a réellement faite, ou "En faire plus".
@@ -2080,6 +2160,27 @@ async function onStaffRoomClick(num){
     showToast(`Chambre marquée prête par vous (assignée à ${r.assignedTo.map(id=>staffName(id)).join(', ')}).`);
   }
   await saveAndRender();
+}
+
+async function onToggleUnavailable(num){
+  const r = STATE.rooms[num];
+  if(r.status==='unavailable'){
+    r.status='todo';
+    r.unavailableBy=null; r.unavailableById=null; r.unavailableAt=null;
+    await saveAndRender();
+    showToast(`Chambre ${num} de nouveau disponible.`);
+    return;
+  }
+  if(r.status==='done'){
+    showToast('Repassez la chambre à faire avant de la marquer indisponible.');
+    return;
+  }
+  r.status='unavailable';
+  r.unavailableBy = CURRENT_STAFF.name;
+  r.unavailableById = CURRENT_STAFF.id;
+  r.unavailableAt = new Date().toISOString();
+  await saveAndRender();
+  showToast(`Chambre ${num} marquée indisponible.`);
 }
 
 async function onStaffSelfAssign(num){
