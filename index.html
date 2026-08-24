@@ -1094,6 +1094,7 @@ function renderAdminDashboard(app, role){
         <div>
           <div class="section-title" style="margin-bottom:6px;">Statut — clic pour appliquer</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn secondary" id="bulk-mark-todo">À faire</button>
             <button class="btn secondary" id="bulk-mark-done" style="background:var(--done);color:#fff;border:none;">Marquer prêtes</button>
             <button class="btn secondary" id="bulk-mark-unavailable" style="background:var(--unavailable);color:#fff;border:none;">Marquer indisponibles</button>
           </div>
@@ -1157,6 +1158,7 @@ function renderAdminDashboard(app, role){
     document.getElementById('bulk-clear-type').onclick = ()=>bulkSetType(null);
     document.getElementById('bulk-reset').onclick = ()=>bulkResetStatus();
     if(isReception){
+      document.getElementById('bulk-mark-todo').onclick = ()=>bulkResetStatus();
       document.getElementById('bulk-mark-done').onclick = ()=>bulkMarkDone();
       document.getElementById('bulk-mark-unavailable').onclick = ()=>bulkMarkUnavailable();
     }
@@ -1572,6 +1574,7 @@ async function bulkResetStatus(){
     r.unavailableAt=null;
   });
   await saveAndRender();
+  showToast('Chambre(s) remise(s) à faire.');
 }
 async function bulkMarkDone(){
   const actorLabel = VIEW==='reception' ? 'Réception' : 'Admin';
