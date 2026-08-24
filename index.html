@@ -186,16 +186,6 @@
   .room-card.is-unavailable .tech-issue-btn:hover{background:#fff;color:#C0392B;}
   .room-card.is-unavailable .note-toggle, .room-card.is-unavailable .note-content{background:rgba(255,255,255,.9);color:#7A5D0A;}
   .check-mark.unavailable{background:#fff;border-color:#fff;color:var(--unavailable);}
-  .unavailable-btn{
-    display:inline-block;margin-top:4px;margin-left:6px;font-size:10.5px;font-weight:700;
-    color:var(--unavailable);background:#fff;border:1px solid var(--unavailable);border-radius:999px;
-    padding:3px 8px;cursor:pointer;
-  }
-  .unavailable-btn:hover{background:var(--unavailable);color:#fff;}
-  .unavailable-btn.remove{background:var(--unavailable);color:#fff;}
-  .unavailable-btn.remove:hover{background:#fff;color:var(--unavailable);}
-  .room-card.is-unavailable .unavailable-btn{color:#fff;border-color:#fff;background:transparent;}
-  .room-card.is-unavailable .unavailable-btn:hover{background:#fff;color:var(--unavailable);}
   .room-card.selected{outline:2px solid var(--navy);outline-offset:2px;}
   .room-card.is-released{box-shadow:0 0 0 2px var(--released) inset;}
   .room-card.is-released::after{
@@ -1563,12 +1553,14 @@ async function bulkResetStatus(){
   await saveAndRender();
 }
 async function bulkMarkDone(){
+  const actorLabel = VIEW==='reception' ? 'Réception' : 'Admin';
   SELECTED_ROOMS.forEach(num=>{
     const r = STATE.rooms[num];
     r.status='done';
-    r.doneBy = 'Réception';
+    r.doneBy = actorLabel;
     r.doneById = null;
     r.doneAt = new Date().toISOString();
+    r.unavailableBy = null; r.unavailableById = null; r.unavailableAt = null;
   });
   await saveAndRender();
   showToast('Chambre(s) marquée(s) prête(s).');
@@ -1638,20 +1630,6 @@ function renderRoomGroups(container, groups, {isAdmin, mode, roomsSource}){
           onRemoveTechIssue(num);
         };
       }
-      const unavailableOnBtn = card.querySelector('[data-unavailable-on]');
-      if(unavailableOnBtn){
-        unavailableOnBtn.onclick = (e)=>{
-          e.stopPropagation();
-          onToggleUnavailable(num);
-        };
-      }
-      const unavailableOffBtn = card.querySelector('[data-unavailable-off]');
-      if(unavailableOffBtn){
-        unavailableOffBtn.onclick = (e)=>{
-          e.stopPropagation();
-          onToggleUnavailable(num);
-        };
-      }
       const noteToggleBtn = card.querySelector('[data-note-toggle]');
       if(noteToggleBtn){
         noteToggleBtn.onclick = (e)=>{
@@ -1707,12 +1685,9 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
       ? `<button type="button" class="tech-issue-btn remove" data-issue-remove="${num}">⚠ Retirer le problème technique</button>`
       : `<button type="button" class="tech-issue-btn" data-issue-report="${num}">Signaler un problème technique</button>`;
   }
-  let unavailableBtn = '';
-  if(!historic && mode==='staff' && !SELECT_MODE && r.status!=='done'){
-    unavailableBtn = r.status==='unavailable'
-      ? `<button type="button" class="unavailable-btn remove" data-unavailable-off="${num}">Rendre disponible</button>`
-      : `<button type="button" class="unavailable-btn" data-unavailable-on="${num}">Marquer indisponible</button>`;
-  }
+  // La chambre "indisponible" est gérée uniquement par la réception (modale admin) ;
+  // l'équipe ménage n'a pas de bouton pour la marquer/la retirer, mais peut toujours
+  // la cocher "prête" une fois faite (voir onStaffRoomClick).
   let noteDropdown = '';
   if(r.receptionNote){
     if(historic){
@@ -1742,7 +1717,6 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
         ${(mode!=='linen' && r.techIssue) ? `<div class="issue-pill" title="${escapeHtml(r.techIssue)}">⚠ ${escapeHtml(r.techIssue)}</div>` : ''}
         ${selfAssignBtn}
         ${issueBtn}
-        ${unavailableBtn}
         ${noteDropdown}
       </div>
       <div class="room-foot">
@@ -1938,15 +1912,16 @@ function renderModal(){
     overlay.querySelectorAll('[data-status]').forEach(btn=>{
       btn.onclick = async ()=>{
         const st = btn.dataset.status;
+        const actorLabel = VIEW==='reception' ? 'Réception' : 'Admin';
         r.status = st;
         if(st==='done'){
-          r.doneBy = 'Admin';
+          r.doneBy = actorLabel;
           r.doneById = null;
           r.doneAt = new Date().toISOString();
           r.unavailableBy = null; r.unavailableById = null; r.unavailableAt = null;
         } else if(st==='unavailable'){
           r.doneBy = null; r.doneById = null; r.doneAt = null;
-          r.unavailableBy = 'Admin';
+          r.unavailableBy = actorLabel;
           r.unavailableById = null;
           r.unavailableAt = new Date().toISOString();
         } else {
@@ -2126,10 +2101,9 @@ async function onStaffRoomClick(num){
   r.assignedTo = ensureArray(r.assignedTo);
   const iAmAssigned = r.assignedTo.includes(CURRENT_STAFF.id);
 
-  if(r.status==='unavailable'){
-    showToast('Chambre indisponible. Utilisez le bouton "Rendre disponible" pour la réactiver.');
-    return;
-  }
+  // Une chambre "indisponible" (statut réservé à la réception) peut tout de même être cochée
+  // "prête" par l'équipe ménage une fois faite — cela efface automatiquement le statut indisponible.
+  // Seule la réception peut la rendre indisponible ; le ménage ne peut pas la réactiver sans la faire.
 
   if(r.status==='done'){
     const iDidIt = r.doneById === CURRENT_STAFF.id;
@@ -2143,7 +2117,7 @@ async function onStaffRoomClick(num){
     return;
   }
 
-  // Statut "à faire"
+  // Statut "à faire" (ou "indisponible")
   if(!iAmAssigned && r.assignedTo.length && !EXTRA_MODE){
     showToast(`Chambre assignée à ${r.assignedTo.map(id=>staffName(id)).join(', ')}.`);
     return;
@@ -2156,31 +2130,11 @@ async function onStaffRoomClick(num){
   r.doneBy = CURRENT_STAFF.name;
   r.doneById = CURRENT_STAFF.id;
   r.doneAt = new Date().toISOString();
+  r.unavailableBy = null; r.unavailableById = null; r.unavailableAt = null;
   if(!iAmAssigned && r.assignedTo.length){
     showToast(`Chambre marquée prête par vous (assignée à ${r.assignedTo.map(id=>staffName(id)).join(', ')}).`);
   }
   await saveAndRender();
-}
-
-async function onToggleUnavailable(num){
-  const r = STATE.rooms[num];
-  if(r.status==='unavailable'){
-    r.status='todo';
-    r.unavailableBy=null; r.unavailableById=null; r.unavailableAt=null;
-    await saveAndRender();
-    showToast(`Chambre ${num} de nouveau disponible.`);
-    return;
-  }
-  if(r.status==='done'){
-    showToast('Repassez la chambre à faire avant de la marquer indisponible.');
-    return;
-  }
-  r.status='unavailable';
-  r.unavailableBy = CURRENT_STAFF.name;
-  r.unavailableById = CURRENT_STAFF.id;
-  r.unavailableAt = new Date().toISOString();
-  await saveAndRender();
-  showToast(`Chambre ${num} marquée indisponible.`);
 }
 
 async function onStaffSelfAssign(num){
