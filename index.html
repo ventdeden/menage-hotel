@@ -1521,7 +1521,19 @@ async function performResetDay(){
 }
 
 async function bulkSetType(type){
-  SELECTED_ROOMS.forEach(num=>{ STATE.rooms[num].type = type; });
+  if(type){
+    // Une chambre indisponible ne peut pas être mise à blanc ou en recouche.
+    let skipped = 0;
+    SELECTED_ROOMS.forEach(num=>{
+      const r = STATE.rooms[num];
+      if(r.status==='unavailable'){ skipped++; return; }
+      r.type = type;
+    });
+    await saveAndRender();
+    if(skipped) showToast(`Type appliqué (${skipped} chambre(s) indisponible(s) ignorée(s)).`);
+    return;
+  }
+  SELECTED_ROOMS.forEach(num=>{ STATE.rooms[num].type = null; });
   await saveAndRender();
 }
 async function bulkToggleAssignStaff(staffId){
@@ -1599,6 +1611,7 @@ async function bulkMarkUnavailable(){
     r.unavailableById = null;
     r.unavailableAt = new Date().toISOString();
     r.released = false; // une chambre indisponible ne peut pas être libérée
+    r.type = null; // ni être en recouche/à blanc
   });
   await saveAndRender();
   showToast('Chambre(s) marquée(s) indisponible(s).');
@@ -1820,10 +1833,11 @@ function renderModal(){
 
         <div class="group-label">Type de nettoyage</div>
         <div class="type-row">
-          <button class="type-opt yellow ${r.type==='recouche'?'active':''}" data-type="recouche">Recouche</button>
-          <button class="type-opt pink ${r.type==='blanc'?'active':''}" data-type="blanc">À blanc</button>
+          <button class="type-opt yellow ${r.type==='recouche'?'active':''}" data-type="recouche" style="${r.status==='unavailable'?'opacity:.45;cursor:not-allowed;':''}" ${r.status==='unavailable'?'disabled':''}>Recouche</button>
+          <button class="type-opt pink ${r.type==='blanc'?'active':''}" data-type="blanc" style="${r.status==='unavailable'?'opacity:.45;cursor:not-allowed;':''}" ${r.status==='unavailable'?'disabled':''}>À blanc</button>
           <button class="type-opt neutral ${!r.type?'active':''}" data-type="">Aucun</button>
         </div>
+        ${r.status==='unavailable' ? `<div class="info-line">Chambre indisponible : le type de nettoyage ne peut pas être défini tant qu'elle n'est pas remise à disposition.</div>` : ''}
 
         <div class="group-label">Assignée à (plusieurs personnes possibles)</div>
         <div class="type-row" style="flex-wrap:wrap;">
@@ -1929,7 +1943,9 @@ function renderModal(){
     }
     overlay.querySelectorAll('[data-type]').forEach(btn=>{
       btn.onclick = async ()=>{
-        r.type = btn.dataset.type || null;
+        const newType = btn.dataset.type || null;
+        if(r.status==='unavailable' && newType) return; // pas de type sur une chambre indisponible
+        r.type = newType;
         await saveAndRender();
         renderModal();
       };
@@ -1969,6 +1985,7 @@ function renderModal(){
           r.unavailableById = null;
           r.unavailableAt = new Date().toISOString();
           r.released = false; // une chambre indisponible ne peut pas être libérée
+          r.type = null; // ni être en recouche/à blanc
         } else {
           r.doneBy = null; r.doneById = null; r.doneAt = null;
           r.unavailableBy = null; r.unavailableById = null; r.unavailableAt = null;
