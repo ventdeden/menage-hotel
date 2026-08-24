@@ -1542,9 +1542,23 @@ async function bulkClearAssign(){
   await saveAndRender();
 }
 async function bulkSetReleased(val){
-  SELECTED_ROOMS.forEach(num=>{ STATE.rooms[num].released = val; });
+  if(val){
+    // Comme pour la fiche individuelle : une chambre indisponible ne peut pas être libérée.
+    let skipped = 0;
+    SELECTED_ROOMS.forEach(num=>{
+      const r = STATE.rooms[num];
+      if(r.status==='unavailable'){ skipped++; return; }
+      r.released = true;
+    });
+    await saveAndRender();
+    showToast(skipped
+      ? `Chambre(s) marquée(s) libérée(s) (${skipped} indisponible(s) ignorée(s)).`
+      : 'Chambre(s) marquée(s) libérée(s).');
+    return;
+  }
+  SELECTED_ROOMS.forEach(num=>{ STATE.rooms[num].released = false; });
   await saveAndRender();
-  showToast(val ? 'Chambre(s) marquée(s) libérée(s).' : 'Chambre(s) marquée(s) non libérée(s).');
+  showToast('Chambre(s) marquée(s) non libérée(s).');
 }
 async function bulkResetStatus(){
   SELECTED_ROOMS.forEach(num=>{
