@@ -1095,6 +1095,7 @@ function renderAdminDashboard(app, role){
           <div class="section-title" style="margin-bottom:6px;">Statut — clic pour appliquer</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn secondary" id="bulk-mark-done" style="background:var(--done);color:#fff;border:none;">Marquer prêtes</button>
+            <button class="btn secondary" id="bulk-mark-unavailable" style="background:var(--unavailable);color:#fff;border:none;">Marquer indisponibles</button>
           </div>
         </div>` : ''}
         <div>
@@ -1157,6 +1158,7 @@ function renderAdminDashboard(app, role){
     document.getElementById('bulk-reset').onclick = ()=>bulkResetStatus();
     if(isReception){
       document.getElementById('bulk-mark-done').onclick = ()=>bulkMarkDone();
+      document.getElementById('bulk-mark-unavailable').onclick = ()=>bulkMarkUnavailable();
     }
     document.getElementById('bulk-clear-sel').onclick = ()=>{ SELECTED_ROOMS.clear(); render(); };
     document.getElementById('bulk-clear-assign').onclick = ()=>bulkClearAssign();
@@ -1546,9 +1548,14 @@ async function bulkSetReleased(val){
 }
 async function bulkResetStatus(){
   SELECTED_ROOMS.forEach(num=>{
-    STATE.rooms[num].status='todo';
-    STATE.rooms[num].doneBy=null;
-    STATE.rooms[num].doneAt=null;
+    const r = STATE.rooms[num];
+    r.status='todo';
+    r.doneBy=null;
+    r.doneById=null;
+    r.doneAt=null;
+    r.unavailableBy=null;
+    r.unavailableById=null;
+    r.unavailableAt=null;
   });
   await saveAndRender();
 }
@@ -1564,6 +1571,20 @@ async function bulkMarkDone(){
   });
   await saveAndRender();
   showToast('Chambre(s) marquée(s) prête(s).');
+}
+async function bulkMarkUnavailable(){
+  const actorLabel = VIEW==='reception' ? 'Réception' : 'Admin';
+  SELECTED_ROOMS.forEach(num=>{
+    const r = STATE.rooms[num];
+    r.status='unavailable';
+    r.doneBy = null; r.doneById = null; r.doneAt = null;
+    r.unavailableBy = actorLabel;
+    r.unavailableById = null;
+    r.unavailableAt = new Date().toISOString();
+    r.released = false; // une chambre indisponible ne peut pas être libérée
+  });
+  await saveAndRender();
+  showToast('Chambre(s) marquée(s) indisponible(s).');
 }
 
 /* =========================================================
@@ -1673,7 +1694,7 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
     sub = 'Non assignée';
   }
   let selfAssignBtn = '';
-  if(!historic && mode==='staff' && !SELECT_MODE && CURRENT_STAFF){
+  if(!historic && mode==='staff' && !SELECT_MODE && CURRENT_STAFF && r.status!=='unavailable'){
     const alreadyMine = ensureArray(r.assignedTo).includes(CURRENT_STAFF.id);
     if(!alreadyMine && assignedNames.length){
       selfAssignBtn = `<button type="button" class="self-assign-btn" data-selfassign="${num}">Me l'attribuer</button>`;
@@ -1789,9 +1810,11 @@ function renderModal(){
 
         <div class="group-label">Assignée à (plusieurs personnes possibles)</div>
         <div class="type-row" style="flex-wrap:wrap;">
-          ${STATE.staff.length ? STATE.staff.map(s=>`<button class="type-opt neutral ${ensureArray(r.assignedTo).includes(s.id)?'active':''}" data-assign="${s.id}" style="flex:none;padding:8px 12px;">${escapeHtml(s.name)}</button>`).join('') : "<span style=\"font-size:13px;color:var(--ink-soft);\">Aucun membre d'équipe créé.</span>"}
+          ${STATE.staff.length ? STATE.staff.map(s=>`<button class="type-opt neutral ${ensureArray(r.assignedTo).includes(s.id)?'active':''}" data-assign="${s.id}" style="flex:none;padding:8px 12px;${r.status==='unavailable'?'opacity:.45;cursor:not-allowed;':''}" ${r.status==='unavailable'?'disabled':''}>${escapeHtml(s.name)}</button>`).join('') : "<span style=\"font-size:13px;color:var(--ink-soft);\">Aucun membre d'équipe créé.</span>"}
         </div>
-        <div class="info-line">La première personne assignée qui coche la chambre la marque comme prête.</div>
+        ${r.status==='unavailable'
+          ? `<div class="info-line">Chambre indisponible : l'assignation est désactivée tant qu'elle n'est pas remise à disposition.</div>`
+          : `<div class="info-line">La première personne assignée qui coche la chambre la marque comme prête.</div>`}
 
         <div class="group-label">Statut</div>
         <div class="type-row">
@@ -1805,9 +1828,11 @@ function renderModal(){
         <div class="group-label">Accès chambre</div>
         <div class="type-row">
           <button class="type-opt neutral ${!r.released?'active':''}" data-released="0">Non libérée</button>
-          <button class="type-opt neutral ${r.released?'active':''}" data-released="1" style="${r.released?'background:var(--released);border-color:#E0A233;color:var(--released-ink);':''}">Libérée</button>
+          <button class="type-opt neutral ${r.released?'active':''}" data-released="1" style="${r.released?'background:var(--released);border-color:#E0A233;color:var(--released-ink);':''}${r.status==='unavailable'?'opacity:.45;cursor:not-allowed;':''}" ${r.status==='unavailable'?'disabled':''}>Libérée</button>
         </div>
-        <div class="info-line">Cochez « Libérée » dès que le client est parti et que la chambre est accessible : elle apparaît en orange clair pour l'équipe de ménage.</div>
+        ${r.status==='unavailable'
+          ? `<div class="info-line">Une chambre indisponible ne peut pas être marquée libérée.</div>`
+          : `<div class="info-line">Cochez « Libérée » dès que le client est parti et que la chambre est accessible : elle apparaît en orange clair pour l'équipe de ménage.</div>`}
 
         <div class="group-label">Problème technique</div>
         ${r.techIssue ? `
@@ -1894,6 +1919,7 @@ function renderModal(){
     });
     overlay.querySelectorAll('[data-assign]').forEach(btn=>{
       btn.onclick = async ()=>{
+        if(r.status==='unavailable') return; // assignation désactivée tant que la chambre est indisponible
         const sid = btn.dataset.assign;
         r.assignedTo = ensureArray(r.assignedTo);
         if(r.assignedTo.includes(sid)) r.assignedTo = r.assignedTo.filter(id=>id!==sid);
@@ -1904,6 +1930,7 @@ function renderModal(){
     });
     overlay.querySelectorAll('[data-released]').forEach(btn=>{
       btn.onclick = async ()=>{
+        if(r.status==='unavailable' && btn.dataset.released==='1') return; // ne peut pas être libérée si indisponible
         r.released = btn.dataset.released === '1';
         await saveAndRender();
         renderModal();
@@ -1924,6 +1951,7 @@ function renderModal(){
           r.unavailableBy = actorLabel;
           r.unavailableById = null;
           r.unavailableAt = new Date().toISOString();
+          r.released = false; // une chambre indisponible ne peut pas être libérée
         } else {
           r.doneBy = null; r.doneById = null; r.doneAt = null;
           r.unavailableBy = null; r.unavailableById = null; r.unavailableAt = null;
@@ -2102,14 +2130,23 @@ async function onStaffRoomClick(num){
   const iAmAssigned = r.assignedTo.includes(CURRENT_STAFF.id);
 
   // Une chambre "indisponible" (statut réservé à la réception) peut tout de même être cochée
-  // "prête" par l'équipe ménage une fois faite — cela efface automatiquement le statut indisponible.
-  // Seule la réception peut la rendre indisponible ; le ménage ne peut pas la réactiver sans la faire.
+  // "prête" par l'équipe ménage une fois faite. Si elle reclique par erreur pour annuler, la
+  // chambre ne retombe pas simplement à "à faire" : elle retrouve son statut "indisponible"
+  // d'origine, puisqu'elle l'était juste avant. Seule la réception peut la rendre disponible
+  // pour de bon (via la fiche chambre).
 
   if(r.status==='done'){
     const iDidIt = r.doneById === CURRENT_STAFF.id;
     // Peut annuler : la personne assignée à l'origine, celle qui l'a réellement faite, ou "En faire plus".
     if(!iAmAssigned && !iDidIt && !EXTRA_MODE){
       showToast('Cette chambre est déjà prête.');
+      return;
+    }
+    if(r.unavailableBy){
+      // Elle était indisponible juste avant d'être cochée prête : on restaure ce statut.
+      r.status='unavailable'; r.doneBy=null; r.doneById=null; r.doneAt=null;
+      await saveAndRender();
+      showToast(`Chambre ${num} repassée indisponible.`);
       return;
     }
     r.status='todo'; r.doneBy=null; r.doneById=null; r.doneAt=null;
@@ -2130,7 +2167,8 @@ async function onStaffRoomClick(num){
   r.doneBy = CURRENT_STAFF.name;
   r.doneById = CURRENT_STAFF.id;
   r.doneAt = new Date().toISOString();
-  r.unavailableBy = null; r.unavailableById = null; r.unavailableAt = null;
+  // On garde volontairement unavailableBy/unavailableById/unavailableAt : cette "mémoire" permet
+  // de restaurer le statut indisponible si la chambre est décochée par erreur (voir plus haut).
   if(!iAmAssigned && r.assignedTo.length){
     showToast(`Chambre marquée prête par vous (assignée à ${r.assignedTo.map(id=>staffName(id)).join(', ')}).`);
   }
@@ -2139,6 +2177,7 @@ async function onStaffRoomClick(num){
 
 async function onStaffSelfAssign(num){
   const r = STATE.rooms[num];
+  if(r.status==='unavailable') return; // assignation désactivée tant que la chambre est indisponible
   r.assignedTo = ensureArray(r.assignedTo);
   const currentNames = r.assignedTo.map(id=>staffName(id)).filter(Boolean).join(', ');
   const ok = window.confirm(
