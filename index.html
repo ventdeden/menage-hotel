@@ -1015,6 +1015,9 @@ function renderAdminDashboard(app, role){
   const isReception = role === 'reception';
   const stats = computeStats(STATE.rooms);
   const groups = roomsByBuilding((num,r)=> ADMIN_FILTER_BUILDING==='ALL' || r.building===ADMIN_FILTER_BUILDING);
+  const hasUnavailableInSelection = Array.from(SELECTED_ROOMS).some(num=>STATE.rooms[num] && STATE.rooms[num].status==='unavailable');
+  const lockAttr = hasUnavailableInSelection ? 'disabled' : '';
+  const lockStyle = hasUnavailableInSelection ? 'opacity:.45;cursor:not-allowed;' : '';
 
   app.innerHTML = `
     <header class="top">
@@ -1071,24 +1074,27 @@ function renderAdminDashboard(app, role){
         <div>
           <div class="section-title" style="margin-bottom:6px;">Type — clic pour appliquer</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn secondary" id="bulk-yellow" style="background:var(--recouche);color:var(--recouche-ink);border:none;">Recouche (jaune)</button>
-            <button class="btn secondary" id="bulk-pink" style="background:var(--blanc);color:var(--blanc-ink);border:none;">À blanc (rose)</button>
+            <button class="btn secondary" id="bulk-yellow" style="background:var(--recouche);color:var(--recouche-ink);border:none;${lockStyle}" ${lockAttr}>Recouche (jaune)</button>
+            <button class="btn secondary" id="bulk-pink" style="background:var(--blanc);color:var(--blanc-ink);border:none;${lockStyle}" ${lockAttr}>À blanc (rose)</button>
             <button class="btn secondary" id="bulk-clear-type">Sans type</button>
           </div>
+          ${hasUnavailableInSelection ? `<div class="info-line">Recouche/À blanc désactivés : la sélection contient au moins une chambre indisponible.</div>` : ''}
         </div>
         <div>
           <div class="section-title" style="margin-bottom:6px;">Assigner — clic sur une ou plusieurs personnes</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            ${STATE.staff.map(s=>`<button class="btn secondary" data-assign-staff="${s.id}">+ ${escapeHtml(s.name)}</button>`).join('') || "<span style=\"font-size:13px;color:var(--ink-soft);\">Ajoutez des membres d'équipe ci-dessus.</span>"}
+            ${STATE.staff.map(s=>`<button class="btn secondary" data-assign-staff="${s.id}" style="${lockStyle}" ${lockAttr}>+ ${escapeHtml(s.name)}</button>`).join('') || "<span style=\"font-size:13px;color:var(--ink-soft);\">Ajoutez des membres d'équipe ci-dessus.</span>"}
             <button class="btn ghost" id="bulk-clear-assign">Vider l'assignation</button>
           </div>
+          ${hasUnavailableInSelection ? `<div class="info-line">Assignation désactivée : la sélection contient au moins une chambre indisponible.</div>` : ''}
         </div>
         <div>
           <div class="section-title" style="margin-bottom:6px;">Accès chambre — clic pour appliquer</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn secondary" id="bulk-released-on" style="background:var(--released);color:var(--released-ink);border:none;">Marquer libérée</button>
+            <button class="btn secondary" id="bulk-released-on" style="background:var(--released);color:var(--released-ink);border:none;${lockStyle}" ${lockAttr}>Marquer libérée</button>
             <button class="btn secondary" id="bulk-released-off">Marquer non libérée</button>
           </div>
+          ${hasUnavailableInSelection ? `<div class="info-line">Marquer libérée désactivé : la sélection contient au moins une chambre indisponible.</div>` : ''}
         </div>
         ${isReception ? `
         <div>
@@ -1537,6 +1543,10 @@ async function bulkSetType(type){
   await saveAndRender();
 }
 async function bulkToggleAssignStaff(staffId){
+  if(Array.from(SELECTED_ROOMS).some(num=>STATE.rooms[num] && STATE.rooms[num].status==='unavailable')){
+    showToast('Assignation impossible : la sélection contient une chambre indisponible.');
+    return;
+  }
   // Si toutes les chambres sélectionnées ont déjà cette personne, on la retire de toutes ; sinon on l'ajoute à toutes.
   const rooms = Array.from(SELECTED_ROOMS).map(num=>STATE.rooms[num]);
   const allHaveIt = rooms.every(r=>ensureArray(r.assignedTo).includes(staffId));
