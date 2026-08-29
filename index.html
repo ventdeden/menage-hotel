@@ -2289,6 +2289,28 @@ async function revertDoneRoom(num){
   await saveAndRender();
 }
 
+/* Marque une chambre "prête" au nom de la personne actuellement connectée. Utilisé aussi bien pour
+   une chambre non assignée ou assignée à moi (action directe) que pour une chambre assignée à
+   quelqu'un d'autre (après confirmation, voir plus bas). */
+async function markRoomDoneByMe(num){
+  const r = STATE.rooms[num];
+  const iAmAssigned = ensureArray(r.assignedTo).includes(CURRENT_STAFF.id);
+  // On ne modifie jamais l'assignation d'origine (faite par la réception/admin) : que la chambre soit
+  // assignée à moi, non assignée, ou prise depuis "Toutes les chambres" pour une autre personne, seul le nom de
+  // la personne qui l'a réellement faite est enregistré. Si elle décoche par erreur, tout redevient
+  // exactement comme avant : la chambre retrouve son assignation (ou son absence d'assignation) d'origine.
+  r.status='done';
+  r.doneBy = CURRENT_STAFF.name;
+  r.doneById = CURRENT_STAFF.id;
+  r.doneAt = new Date().toISOString();
+  // On garde volontairement unavailableBy/unavailableById/unavailableAt : cette "mémoire" permet
+  // de restaurer le statut indisponible si la chambre est décochée par erreur (voir revertDoneRoom).
+  await saveAndRender();
+  if(!iAmAssigned && r.assignedTo.length){
+    showToast(`Chambre marquée prête par vous (assignée à ${r.assignedTo.map(id=>staffName(id)).join(', ')}).`);
+  }
+}
+
 async function onStaffRoomClick(num){
   const r = STATE.rooms[num];
   r.assignedTo = ensureArray(r.assignedTo);
@@ -2331,24 +2353,24 @@ async function onStaffRoomClick(num){
   }
 
   // Statut "à faire" (ou "indisponible")
-  if(!iAmAssigned && r.assignedTo.length && STAFF_FILTER!=='all'){
-    showToast(`Chambre assignée à ${r.assignedTo.map(id=>staffName(id)).join(', ')}.`);
+  if(!iAmAssigned && r.assignedTo.length){
+    if(STAFF_FILTER!=='all'){
+      showToast(`Chambre assignée à ${r.assignedTo.map(id=>staffName(id)).join(', ')}.`);
+      return;
+    }
+    // Assignée à quelqu'un d'autre : on demande confirmation avant de la marquer prête à sa place,
+    // pour éviter qu'un simple clic sur la carte ne prenne le travail d'un(e) collègue par erreur.
+    // Le bouton "Me l'attribuer" reste le moyen normal de changer l'assignation elle-même.
+    const names = r.assignedTo.map(id=>staffName(id)).filter(Boolean).join(', ');
+    openConfirmModal({
+      title:`Chambre ${num}`,
+      message:`Cette chambre est assignée à ${names || 'quelqu\'un d\'autre'}.\n\nVoulez-vous vraiment la marquer prête à sa place ?`,
+      confirmLabel:'Marquer prête',
+      onConfirm: async ()=>{ await markRoomDoneByMe(num); }
+    });
     return;
   }
-  // On ne modifie jamais l'assignation d'origine (faite par la réception/admin) : que la chambre soit
-  // assignée à moi, non assignée, ou prise depuis "Toutes les chambres" pour une autre personne, seul le nom de
-  // la personne qui l'a réellement faite est enregistré. Si elle décoche par erreur, tout redevient
-  // exactement comme avant : la chambre retrouve son assignation (ou son absence d'assignation) d'origine.
-  r.status='done';
-  r.doneBy = CURRENT_STAFF.name;
-  r.doneById = CURRENT_STAFF.id;
-  r.doneAt = new Date().toISOString();
-  // On garde volontairement unavailableBy/unavailableById/unavailableAt : cette "mémoire" permet
-  // de restaurer le statut indisponible si la chambre est décochée par erreur (voir plus haut).
-  if(!iAmAssigned && r.assignedTo.length){
-    showToast(`Chambre marquée prête par vous (assignée à ${r.assignedTo.map(id=>staffName(id)).join(', ')}).`);
-  }
-  await saveAndRender();
+  await markRoomDoneByMe(num);
 }
 
 function onStaffSelfAssign(num){
