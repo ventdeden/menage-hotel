@@ -2273,6 +2273,22 @@ function renderLaundryDashboard(app){
   renderRoomGroups(document.getElementById('rooms-container'), groups, {isAdmin:false, mode:'linen'});
 }
 
+/* Repasse une chambre "prête" à son état précédent (indisponible si elle l'était juste avant,
+   sinon "à faire"). Utilisé aussi bien pour une annulation directe (par la personne qui l'a faite)
+   que pour une annulation confirmée via pop-up (chambre faite par quelqu'un d'autre). */
+async function revertDoneRoom(num){
+  const r = STATE.rooms[num];
+  if(r.unavailableBy){
+    // Elle était indisponible juste avant d'être cochée prête : on restaure ce statut.
+    r.status='unavailable'; r.doneBy=null; r.doneById=null; r.doneAt=null;
+    await saveAndRender();
+    showToast(`Chambre ${num} repassée indisponible.`);
+    return;
+  }
+  r.status='todo'; r.doneBy=null; r.doneById=null; r.doneAt=null;
+  await saveAndRender();
+}
+
 async function onStaffRoomClick(num){
   const r = STATE.rooms[num];
   r.assignedTo = ensureArray(r.assignedTo);
@@ -2298,15 +2314,19 @@ async function onStaffRoomClick(num){
       showToast('Cette chambre est déjà prête.');
       return;
     }
-    if(r.unavailableBy){
-      // Elle était indisponible juste avant d'être cochée prête : on restaure ce statut.
-      r.status='unavailable'; r.doneBy=null; r.doneById=null; r.doneAt=null;
-      await saveAndRender();
-      showToast(`Chambre ${num} repassée indisponible.`);
+    if(!iDidIt){
+      // Faite par quelqu'un d'autre (un collègue également assigné, ou prise via "Toutes les chambres") :
+      // on demande confirmation avant de la repasser "à faire", pour éviter les erreurs de manipulation.
+      openConfirmModal({
+        title:`Chambre ${num}`,
+        message:`Cette chambre a été marquée prête par ${r.doneBy||'quelqu\'un d\'autre'}${r.doneAt?' à '+timeStr(r.doneAt):''}.\n\nÊtes-vous sûr(e) de vouloir la repasser « à faire » ?`,
+        confirmLabel:'Repasser à faire',
+        danger:true,
+        onConfirm: async ()=>{ await revertDoneRoom(num); }
+      });
       return;
     }
-    r.status='todo'; r.doneBy=null; r.doneById=null; r.doneAt=null;
-    await saveAndRender();
+    await revertDoneRoom(num);
     return;
   }
 
