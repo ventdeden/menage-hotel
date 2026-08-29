@@ -197,7 +197,7 @@
     border:1.5px solid var(--accent);display:flex;align-items:center;justify-content:center;font-size:12px;z-index:2;
   }
   .linen-flag.next-to-tag{right:70px;}
-  .room-card.is-linen-collected:not(.is-done){background:linear-gradient(180deg, #E9F3EF 0%, #fff 46%);border-color:var(--accent);}
+  .room-card.is-linen-collected:not(.is-done):not(.is-unavailable){background:linear-gradient(180deg, #E9F3EF 0%, #fff 46%);border-color:var(--accent);}
   .room-card.is-collected{background:var(--accent);border-color:var(--accent);}
   .room-card.is-collected .room-num, .room-card.is-collected .room-sub{color:#fff;}
   .room-card.is-collected .pill{background:rgba(255,255,255,.28);color:#fff;}
@@ -1083,10 +1083,9 @@ function renderAdminDashboard(app, role){
         <div>
           <div class="section-title" style="margin-bottom:6px;">Assigner — clic sur une ou plusieurs personnes</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            ${STATE.staff.map(s=>`<button class="btn secondary" data-assign-staff="${s.id}" style="${lockStyle}" ${lockAttr}>+ ${escapeHtml(s.name)}</button>`).join('') || "<span style=\"font-size:13px;color:var(--ink-soft);\">Ajoutez des membres d'équipe ci-dessus.</span>"}
+            ${STATE.staff.map(s=>`<button class="btn secondary" data-assign-staff="${s.id}">+ ${escapeHtml(s.name)}</button>`).join('') || "<span style=\"font-size:13px;color:var(--ink-soft);\">Ajoutez des membres d'équipe ci-dessus.</span>"}
             <button class="btn ghost" id="bulk-clear-assign">Vider l'assignation</button>
           </div>
-          ${hasUnavailableInSelection ? `<div class="info-line">Assignation désactivée : la sélection contient au moins une chambre indisponible.</div>` : ''}
         </div>
         <div>
           <div class="section-title" style="margin-bottom:6px;">Accès chambre — clic pour appliquer</div>
@@ -1543,10 +1542,6 @@ async function bulkSetType(type){
   await saveAndRender();
 }
 async function bulkToggleAssignStaff(staffId){
-  if(Array.from(SELECTED_ROOMS).some(num=>STATE.rooms[num] && STATE.rooms[num].status==='unavailable')){
-    showToast('Assignation impossible : la sélection contient une chambre indisponible.');
-    return;
-  }
   // Si toutes les chambres sélectionnées ont déjà cette personne, on la retire de toutes ; sinon on l'ajoute à toutes.
   const rooms = Array.from(SELECTED_ROOMS).map(num=>STATE.rooms[num]);
   const allHaveIt = rooms.every(r=>ensureArray(r.assignedTo).includes(staffId));
@@ -1851,11 +1846,9 @@ function renderModal(){
 
         <div class="group-label">Assignée à (plusieurs personnes possibles)</div>
         <div class="type-row" style="flex-wrap:wrap;">
-          ${STATE.staff.length ? STATE.staff.map(s=>`<button class="type-opt neutral ${ensureArray(r.assignedTo).includes(s.id)?'active':''}" data-assign="${s.id}" style="flex:none;padding:8px 12px;${r.status==='unavailable'?'opacity:.45;cursor:not-allowed;':''}" ${r.status==='unavailable'?'disabled':''}>${escapeHtml(s.name)}</button>`).join('') : "<span style=\"font-size:13px;color:var(--ink-soft);\">Aucun membre d'équipe créé.</span>"}
+          ${STATE.staff.length ? STATE.staff.map(s=>`<button class="type-opt neutral ${ensureArray(r.assignedTo).includes(s.id)?'active':''}" data-assign="${s.id}" style="flex:none;padding:8px 12px;">${escapeHtml(s.name)}</button>`).join('') : "<span style=\"font-size:13px;color:var(--ink-soft);\">Aucun membre d'équipe créé.</span>"}
         </div>
-        ${r.status==='unavailable'
-          ? `<div class="info-line">Chambre indisponible : l'assignation est désactivée tant qu'elle n'est pas remise à disposition.</div>`
-          : `<div class="info-line">La première personne assignée qui coche la chambre la marque comme prête.</div>`}
+        <div class="info-line">La première personne assignée qui coche la chambre la marque comme prête.</div>
 
         <div class="group-label">Statut</div>
         <div class="type-row">
@@ -1962,7 +1955,6 @@ function renderModal(){
     });
     overlay.querySelectorAll('[data-assign]').forEach(btn=>{
       btn.onclick = async ()=>{
-        if(r.status==='unavailable') return; // assignation désactivée tant que la chambre est indisponible
         const sid = btn.dataset.assign;
         r.assignedTo = ensureArray(r.assignedTo);
         if(r.assignedTo.includes(sid)) r.assignedTo = r.assignedTo.filter(id=>id!==sid);
