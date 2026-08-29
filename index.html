@@ -2172,6 +2172,13 @@ async function onStaffRoomClick(num){
   // pour de bon (via la fiche chambre).
 
   if(r.status==='done'){
+    if(r.doneById===null){
+      // Marquée prête par la réception ou un admin (doneById est alors null, contrairement à une
+      // chambre faite par un membre de l'équipe, qui porte toujours son propre id) : l'équipe
+      // ménage ne peut plus en changer le statut, pour éviter les erreurs de manipulation.
+      showToast('Cette chambre a été marquée prête par la réception/un admin : seule la réception peut modifier son statut.');
+      return;
+    }
     const iDidIt = r.doneById === CURRENT_STAFF.id;
     // Peut annuler : la personne assignée à l'origine, celle qui l'a réellement faite, ou "En faire plus".
     if(!iAmAssigned && !iDidIt && !EXTRA_MODE){
