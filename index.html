@@ -295,6 +295,19 @@
   .type-opt.pink.active{background:var(--blanc);border-color:#DD8C9E;color:var(--blanc-ink);}
   .type-opt.neutral.active{background:#E7EAE7;border-color:#c9cdc9;}
   .modal select{width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);font-size:13px;margin-top:4px;background:#fff;}
+  .modal input[type="text"], .modal input[type="password"], .modal input[type="tel"], .modal textarea{
+    width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);font-size:14px;margin-top:6px;
+    font-family:var(--sans);background:#fff;color:var(--ink);
+  }
+  .modal input[type="text"]:focus, .modal input[type="password"]:focus, .modal input[type="tel"]:focus, .modal textarea:focus{
+    outline:none;border-color:var(--navy);
+  }
+  .modal textarea{resize:vertical;font-family:inherit;}
+  .modal .field-block{margin-top:16px;}
+  .modal .field-block:first-of-type{margin-top:0;}
+  .modal .field-label{font-size:12px;font-weight:700;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.05em;}
+  .modal .field-error{color:var(--danger);font-size:12.5px;margin-top:12px;line-height:1.4;font-weight:600;}
+  .modal p.modal-message{font-size:14px;color:var(--ink-soft);line-height:1.5;margin-top:10px;white-space:pre-line;}
   .modal-actions{display:flex;gap:10px;margin-top:20px;justify-content:flex-end;}
   .close-x{position:absolute;top:14px;right:16px;background:none;border:none;font-size:20px;color:var(--ink-soft);cursor:pointer;}
   .info-line{font-size:12px;color:var(--ink-soft);margin-top:14px;line-height:1.5;}
@@ -449,7 +462,6 @@ let SELECTED_ROOMS = new Set();
 let OPEN_NOTES = new Set();  // numéros de chambre dont le commentaire réception est déplié
 let ADMIN_FILTER_BUILDING = 'ALL';
 let STAFF_FILTER = 'mine';  // mine | all
-let EXTRA_MODE = false;      // "en faire plus" — prendre des chambres non attribuées / attribuées à d'autres
 let LOADING = true;
 let LOAD_ERROR = false;
 let AUTH_LOADING = true;    // en attente de la vérification de la session Firebase
@@ -1243,17 +1255,23 @@ function renderTeamPanel(panel, isReception, cfg){
         </div>`).join('');
     if(!isReception){
       listEl.querySelectorAll('[data-editpin]').forEach(btn=>{
-        btn.onclick = async ()=>{
+        btn.onclick = ()=>{
           const id = btn.dataset.editpin;
           const member = members.find(s=>s.id===id);
           if(!member) return;
-          const val = window.prompt(`Nouveau code à 4 chiffres pour ${member.name} :`, '');
-          if(val === null) return;
-          if(!/^\d{4}$/.test(val.trim())){ showToast('Le code doit contenir 4 chiffres.'); return; }
-          member.pin = val.trim();
-          await saveAndRender();
-          showToast(`Code de ${member.name} mis à jour.`);
-          renderTeamPanel(panel, isReception, cfg);
+          openPromptModal({
+            title:`Modifier le code de ${member.name}`,
+            fields:[{id:'pin', label:'Nouveau code à 4 chiffres', type:'password', maxLength:4, inputMode:'numeric', placeholder:'••••'}],
+            confirmLabel:'Enregistrer',
+            onConfirm: async (values)=>{
+              const val = (values.pin||'').trim();
+              if(!/^\d{4}$/.test(val)) return {error:'Le code doit contenir 4 chiffres.'};
+              member.pin = val;
+              await saveAndRender();
+              showToast(`Code de ${member.name} mis à jour.`);
+              renderTeamPanel(panel, isReception, cfg);
+            }
+          });
         };
       });
       listEl.querySelectorAll('[data-remove]').forEach(btn=>{
@@ -1899,25 +1917,37 @@ function renderModal(){
     document.getElementById('modal-cancel').onclick = closeModal;
     const reportBtn = document.getElementById('report-issue-btn');
     if(reportBtn){
-      reportBtn.onclick = async ()=>{
-        const desc = window.prompt(`Décrivez le problème technique de la chambre ${num} :`, '');
-        if(desc === null) return;
-        const trimmed = sanitizeText(desc, 500);
-        if(!trimmed) return;
-        r.techIssue = trimmed;
-        await saveAndRender();
-        renderModal();
+      reportBtn.onclick = ()=>{
+        openPromptModal({
+          title:`Problème technique — chambre ${num}`,
+          fields:[{id:'desc', label:'Description du problème', type:'textarea', maxLength:500, placeholder:'Ex : fuite d\'eau, chauffage en panne...'}],
+          confirmLabel:'Signaler',
+          onConfirm: async (values)=>{
+            const trimmed = sanitizeText(values.desc, 500);
+            if(!trimmed) return {error:'Merci de décrire le problème.'};
+            r.techIssue = trimmed;
+            await saveAndRender();
+          },
+          onSuccess: ()=>{ MODAL = {type:'room', num}; renderModal(); },
+          onCancel: ()=>{ MODAL = {type:'room', num}; renderModal(); }
+        });
       };
     }
     const editBtn = document.getElementById('edit-issue-btn');
     if(editBtn){
-      editBtn.onclick = async ()=>{
-        const desc = window.prompt(`Modifier le problème technique de la chambre ${num} :`, r.techIssue || '');
-        if(desc === null) return;
-        const trimmed = sanitizeText(desc, 500);
-        r.techIssue = trimmed || null;
-        await saveAndRender();
-        renderModal();
+      editBtn.onclick = ()=>{
+        openPromptModal({
+          title:`Modifier le problème technique — chambre ${num}`,
+          fields:[{id:'desc', label:'Description du problème', type:'textarea', maxLength:500, value:r.techIssue||'', placeholder:'Ex : fuite d\'eau, chauffage en panne...'}],
+          confirmLabel:'Enregistrer',
+          onConfirm: async (values)=>{
+            const trimmed = sanitizeText(values.desc, 500);
+            r.techIssue = trimmed || null;
+            await saveAndRender();
+          },
+          onSuccess: ()=>{ MODAL = {type:'room', num}; renderModal(); },
+          onCancel: ()=>{ MODAL = {type:'room', num}; renderModal(); }
+        });
       };
     }
     const removeBtn = document.getElementById('remove-issue-btn');
@@ -2028,7 +2058,99 @@ function renderModal(){
       }
       closeModal();
     };
+  } else if(MODAL.type==='confirm'){
+    overlay.innerHTML = `
+      <div class="modal">
+        <button class="close-x" id="modal-close">✕</button>
+        <h3>${escapeHtml(MODAL.title||'Confirmer')}</h3>
+        ${MODAL.message ? `<p class="modal-message">${escapeHtml(MODAL.message)}</p>` : ''}
+        <div class="modal-actions">
+          <button class="btn secondary" id="modal-cancel">${escapeHtml(MODAL.cancelLabel||'Annuler')}</button>
+          <button class="btn ${MODAL.danger?'danger':''}" id="modal-confirm-generic">${escapeHtml(MODAL.confirmLabel||'Confirmer')}</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const doCancel = ()=>{ if(MODAL.onCancel) MODAL.onCancel(); else closeModal(); };
+    document.getElementById('modal-close').onclick = doCancel;
+    document.getElementById('modal-cancel').onclick = doCancel;
+    document.getElementById('modal-confirm-generic').onclick = async ()=>{
+      const btn = document.getElementById('modal-confirm-generic');
+      btn.disabled = true;
+      await MODAL.onConfirm();
+      if(MODAL.onSuccess) MODAL.onSuccess(); else closeModal();
+    };
+  } else if(MODAL.type==='prompt'){
+    const fields = MODAL.fields || [];
+    overlay.innerHTML = `
+      <div class="modal">
+        <button class="close-x" id="modal-close">✕</button>
+        <h3>${escapeHtml(MODAL.title||'')}</h3>
+        ${MODAL.description ? `<p class="modal-message">${escapeHtml(MODAL.description)}</p>` : ''}
+        ${fields.map(f=>`
+          <div class="field-block">
+            <div class="field-label">${escapeHtml(f.label||'')}</div>
+            ${f.type==='textarea'
+              ? `<textarea id="prompt-field-${f.id}" rows="3" maxlength="${f.maxLength||1000}" placeholder="${escapeHtml(f.placeholder||'')}">${escapeHtml(f.value||'')}</textarea>`
+              : `<input type="${f.type==='password'?'password':'text'}" id="prompt-field-${f.id}" ${f.maxLength?`maxlength="${f.maxLength}"`:''} ${f.inputMode?`inputmode="${f.inputMode}"`:''} placeholder="${escapeHtml(f.placeholder||'')}" value="${escapeHtml(f.value||'')}">`}
+          </div>
+        `).join('')}
+        ${MODAL.errorMsg ? `<div class="field-error">${escapeHtml(MODAL.errorMsg)}</div>` : ''}
+        <div class="modal-actions">
+          <button class="btn secondary" id="modal-cancel">${escapeHtml(MODAL.cancelLabel||'Annuler')}</button>
+          <button class="btn ${MODAL.danger?'danger':''}" id="modal-confirm-generic">${escapeHtml(MODAL.confirmLabel||'Valider')}</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const doCancel = ()=>{ if(MODAL.onCancel) MODAL.onCancel(); else closeModal(); };
+    document.getElementById('modal-close').onclick = doCancel;
+    document.getElementById('modal-cancel').onclick = doCancel;
+    // Première saisie du formulaire mise en focus, pour un usage clavier fluide.
+    const firstField = fields[0];
+    if(firstField){
+      const firstEl = document.getElementById('prompt-field-'+firstField.id);
+      if(firstEl) firstEl.focus();
+    }
+    const submit = async ()=>{
+      const values = {};
+      fields.forEach(f=>{
+        const el = document.getElementById('prompt-field-'+f.id);
+        values[f.id] = el ? el.value : '';
+        f.value = values[f.id]; // conservé pour pré-remplir le formulaire en cas d'erreur
+      });
+      const btn = document.getElementById('modal-confirm-generic');
+      btn.disabled = true;
+      const result = await MODAL.onConfirm(values);
+      btn.disabled = false;
+      if(result && result.error){
+        MODAL.errorMsg = result.error;
+        renderModal();
+        return;
+      }
+      MODAL.errorMsg = null;
+      if(MODAL.onSuccess) MODAL.onSuccess(); else closeModal();
+    };
+    document.getElementById('modal-confirm-generic').onclick = submit;
+    overlay.querySelectorAll('input').forEach(input=>{
+      input.addEventListener('keydown', (e)=>{ if(e.key==='Enter'){ e.preventDefault(); submit(); } });
+    });
   }
+}
+
+/* Ouvre une fenêtre de confirmation (oui/annuler) cohérente avec le reste de l'appli,
+   à la place de window.confirm(). onConfirm peut être async. */
+function openConfirmModal({title, message, confirmLabel, cancelLabel, danger, onConfirm, onSuccess, onCancel}){
+  MODAL = {type:'confirm', title, message, confirmLabel, cancelLabel, danger, onConfirm, onSuccess, onCancel};
+  renderModal();
+}
+
+/* Ouvre une fenêtre de saisie (un ou plusieurs champs) cohérente avec le reste de l'appli,
+   à la place de window.prompt(). onConfirm(values) doit retourner {error:'...'} pour rester
+   sur la fenêtre avec un message d'erreur, ou ne rien retourner en cas de succès. */
+function openPromptModal({title, description, fields, confirmLabel, cancelLabel, danger, onConfirm, onSuccess, onCancel}){
+  MODAL = {type:'prompt', title, description, fields: (fields||[]).map(f=>({...f})), confirmLabel, cancelLabel, danger, onConfirm, onSuccess, onCancel, errorMsg:null};
+  renderModal();
 }
 
 /* =========================================================
@@ -2041,11 +2163,12 @@ function renderStaffDashboard(app){
   SELECTED_ROOMS.clear();
 
   const allStats = computeStats(STATE.rooms);
-  const mine = Object.keys(STATE.rooms).filter(n=>ensureArray(STATE.rooms[n].assignedTo).includes(CURRENT_STAFF.id));
+  const isMine = r => ensureArray(r.assignedTo).includes(CURRENT_STAFF.id) || r.doneById===CURRENT_STAFF.id;
+  const mine = Object.keys(STATE.rooms).filter(n=>isMine(STATE.rooms[n]));
   const mineStats = computeStats(Object.fromEntries(mine.map(n=>[n,STATE.rooms[n]])));
 
   const filterFn = STAFF_FILTER==='mine'
-    ? (num,r)=> ensureArray(r.assignedTo).includes(CURRENT_STAFF.id)
+    ? (num,r)=> isMine(r)
     : ()=> true;
   const groups = roomsByBuilding(filterFn);
 
@@ -2085,11 +2208,6 @@ function renderStaffDashboard(app){
         <button class="filter-tab ${STAFF_FILTER==='all'?'active':''}" id="tab-all">Toutes les chambres</button>
       </div>
 
-      <label style="display:flex;align-items:flex-start;gap:10px;font-size:13px;color:var(--ink-soft);margin-bottom:16px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer;">
-        <input type="checkbox" id="extra-mode-toggle" ${EXTRA_MODE?'checked':''} style="margin-top:2px;">
-        <span><b style="color:var(--ink);">En faire plus</b> — cochez pour pouvoir prendre en charge des chambres non attribuées, ou attribuées à d'autres personnes, tant qu'elles ne sont pas encore faites.</span>
-      </label>
-
       <div id="rooms-container"></div>
     </main>
   `;
@@ -2097,11 +2215,6 @@ function renderStaffDashboard(app){
   document.getElementById('logout-btn').onclick = ()=>{ CURRENT_STAFF=null; VIEW='start'; render(); };
   document.getElementById('tab-mine').onclick = ()=>{ STAFF_FILTER='mine'; render(); };
   document.getElementById('tab-all').onclick = ()=>{ STAFF_FILTER='all'; render(); };
-  document.getElementById('extra-mode-toggle').onchange = (e)=>{
-    EXTRA_MODE = e.target.checked;
-    if(EXTRA_MODE) STAFF_FILTER = 'all';
-    render();
-  };
 
   renderRoomGroups(document.getElementById('rooms-container'), groups, {isAdmin:false});
 }
@@ -2180,8 +2293,8 @@ async function onStaffRoomClick(num){
       return;
     }
     const iDidIt = r.doneById === CURRENT_STAFF.id;
-    // Peut annuler : la personne assignée à l'origine, celle qui l'a réellement faite, ou "En faire plus".
-    if(!iAmAssigned && !iDidIt && !EXTRA_MODE){
+    // Peut annuler : la personne assignée à l'origine, celle qui l'a réellement faite, ou depuis l'onglet "Toutes les chambres".
+    if(!iAmAssigned && !iDidIt && STAFF_FILTER!=='all'){
       showToast('Cette chambre est déjà prête.');
       return;
     }
@@ -2198,12 +2311,12 @@ async function onStaffRoomClick(num){
   }
 
   // Statut "à faire" (ou "indisponible")
-  if(!iAmAssigned && r.assignedTo.length && !EXTRA_MODE){
+  if(!iAmAssigned && r.assignedTo.length && STAFF_FILTER!=='all'){
     showToast(`Chambre assignée à ${r.assignedTo.map(id=>staffName(id)).join(', ')}.`);
     return;
   }
   // On ne modifie jamais l'assignation d'origine (faite par la réception/admin) : que la chambre soit
-  // assignée à moi, non assignée, ou prise en "En faire plus" pour une autre personne, seul le nom de
+  // assignée à moi, non assignée, ou prise depuis "Toutes les chambres" pour une autre personne, seul le nom de
   // la personne qui l'a réellement faite est enregistré. Si elle décoche par erreur, tout redevient
   // exactement comme avant : la chambre retrouve son assignation (ou son absence d'assignation) d'origine.
   r.status='done';
@@ -2218,18 +2331,21 @@ async function onStaffRoomClick(num){
   await saveAndRender();
 }
 
-async function onStaffSelfAssign(num){
+function onStaffSelfAssign(num){
   const r = STATE.rooms[num];
   if(r.status==='unavailable') return; // assignation désactivée tant que la chambre est indisponible
   r.assignedTo = ensureArray(r.assignedTo);
   const currentNames = r.assignedTo.map(id=>staffName(id)).filter(Boolean).join(', ');
-  const ok = window.confirm(
-    `La chambre ${num} est actuellement assignée à ${currentNames || 'personne'}.\n\nVoulez-vous vous l'attribuer à sa place ?`
-  );
-  if(!ok) return;
-  r.assignedTo = [CURRENT_STAFF.id];
-  await saveAndRender();
-  showToast(`Chambre ${num} attribuée à vous.`);
+  openConfirmModal({
+    title:`Chambre ${num}`,
+    message:`Elle est actuellement assignée à ${currentNames || 'personne'}.\n\nVoulez-vous vous l'attribuer à sa place ?`,
+    confirmLabel:'Me l\'attribuer',
+    onConfirm: async ()=>{
+      r.assignedTo = [CURRENT_STAFF.id];
+      await saveAndRender();
+      showToast(`Chambre ${num} attribuée à vous.`);
+    }
+  });
 }
 
 async function onLaundryRoomClick(num){
@@ -2248,33 +2364,44 @@ async function onLaundryRoomClick(num){
   await saveAndRender();
 }
 
-async function onChangeOwnLaundryPin(){
-  const currentInput = window.prompt('Pour confirmer, saisissez votre code actuel :', '');
-  if(currentInput === null) return;
-  const currentOk = await pinMatches(currentInput.trim(), CURRENT_LAUNDRY.pin);
-  if(!currentOk){ showToast('Code actuel incorrect.'); return; }
-  const newPin = window.prompt('Nouveau code à 4 chiffres :', '');
-  if(newPin === null) return;
-  if(!/^\d{4}$/.test(newPin.trim())){ showToast('Le code doit contenir 4 chiffres.'); return; }
-  const confirmPin = window.prompt('Confirmez le nouveau code :', '');
-  if(confirmPin === null) return;
-  if(confirmPin.trim() !== newPin.trim()){ showToast('Les deux codes ne correspondent pas.'); return; }
-  const member = STATE.laundryStaff.find(s=>s.id===CURRENT_LAUNDRY.id);
-  if(member) member.pin = newPin.trim();
-  CURRENT_LAUNDRY.pin = newPin.trim();
-  await saveAndRender();
-  showToast('Votre code a été mis à jour.');
+function onChangeOwnLaundryPin(){
+  openPromptModal({
+    title:'Modifier mon code',
+    fields:[
+      {id:'current', label:'Code actuel', type:'password', maxLength:4, inputMode:'numeric', placeholder:'••••'},
+      {id:'next', label:'Nouveau code à 4 chiffres', type:'password', maxLength:4, inputMode:'numeric', placeholder:'••••'},
+      {id:'confirm', label:'Confirmez le nouveau code', type:'password', maxLength:4, inputMode:'numeric', placeholder:'••••'}
+    ],
+    confirmLabel:'Valider',
+    onConfirm: async (values)=>{
+      const currentOk = await pinMatches((values.current||'').trim(), CURRENT_LAUNDRY.pin);
+      if(!currentOk) return {error:'Code actuel incorrect.'};
+      const newPin = (values.next||'').trim();
+      if(!/^\d{4}$/.test(newPin)) return {error:'Le nouveau code doit contenir 4 chiffres.'};
+      if((values.confirm||'').trim() !== newPin) return {error:'Les deux codes ne correspondent pas.'};
+      const member = STATE.laundryStaff.find(s=>s.id===CURRENT_LAUNDRY.id);
+      if(member) member.pin = newPin;
+      CURRENT_LAUNDRY.pin = newPin;
+      await saveAndRender();
+      showToast('Votre code a été mis à jour.');
+    }
+  });
 }
 
-async function onReportTechIssue(num){
+function onReportTechIssue(num){
   const current = STATE.rooms[num].techIssue || '';
-  const desc = window.prompt(`Décrivez le problème technique de la chambre ${num} :`, current);
-  if(desc === null) return; // annulé
-  const trimmed = sanitizeText(desc, 500);
-  if(!trimmed){ showToast('Aucun problème enregistré (description vide).'); return; }
-  STATE.rooms[num].techIssue = trimmed;
-  await saveAndRender();
-  showToast(`Problème technique signalé pour la chambre ${num}.`);
+  openPromptModal({
+    title:`Problème technique — chambre ${num}`,
+    fields:[{id:'desc', label:'Description du problème', type:'textarea', maxLength:500, value:current, placeholder:'Ex : fuite d\'eau, chauffage en panne...'}],
+    confirmLabel:'Signaler',
+    onConfirm: async (values)=>{
+      const trimmed = sanitizeText(values.desc, 500);
+      if(!trimmed) return {error:'Merci de décrire le problème.'};
+      STATE.rooms[num].techIssue = trimmed;
+      await saveAndRender();
+      showToast(`Problème technique signalé pour la chambre ${num}.`);
+    }
+  });
 }
 async function onRemoveTechIssue(num){
   STATE.rooms[num].techIssue = null;
@@ -2282,22 +2409,28 @@ async function onRemoveTechIssue(num){
   showToast(`Problème technique retiré pour la chambre ${num}.`);
 }
 
-async function onChangeOwnPin(){
-  const currentInput = window.prompt('Pour confirmer, saisissez votre code actuel :', '');
-  if(currentInput === null) return;
-  const currentOk = await pinMatches(currentInput.trim(), CURRENT_STAFF.pin);
-  if(!currentOk){ showToast('Code actuel incorrect.'); return; }
-  const newPin = window.prompt('Nouveau code à 4 chiffres :', '');
-  if(newPin === null) return;
-  if(!/^\d{4}$/.test(newPin.trim())){ showToast('Le code doit contenir 4 chiffres.'); return; }
-  const confirmPin = window.prompt('Confirmez le nouveau code :', '');
-  if(confirmPin === null) return;
-  if(confirmPin.trim() !== newPin.trim()){ showToast('Les deux codes ne correspondent pas.'); return; }
-  const staffMember = STATE.staff.find(s=>s.id===CURRENT_STAFF.id);
-  if(staffMember) staffMember.pin = newPin.trim();
-  CURRENT_STAFF.pin = newPin.trim();
-  await saveAndRender();
-  showToast('Votre code a été mis à jour.');
+function onChangeOwnPin(){
+  openPromptModal({
+    title:'Modifier mon code',
+    fields:[
+      {id:'current', label:'Code actuel', type:'password', maxLength:4, inputMode:'numeric', placeholder:'••••'},
+      {id:'next', label:'Nouveau code à 4 chiffres', type:'password', maxLength:4, inputMode:'numeric', placeholder:'••••'},
+      {id:'confirm', label:'Confirmez le nouveau code', type:'password', maxLength:4, inputMode:'numeric', placeholder:'••••'}
+    ],
+    confirmLabel:'Valider',
+    onConfirm: async (values)=>{
+      const currentOk = await pinMatches((values.current||'').trim(), CURRENT_STAFF.pin);
+      if(!currentOk) return {error:'Code actuel incorrect.'};
+      const newPin = (values.next||'').trim();
+      if(!/^\d{4}$/.test(newPin)) return {error:'Le nouveau code doit contenir 4 chiffres.'};
+      if((values.confirm||'').trim() !== newPin) return {error:'Les deux codes ne correspondent pas.'};
+      const staffMember = STATE.staff.find(s=>s.id===CURRENT_STAFF.id);
+      if(staffMember) staffMember.pin = newPin;
+      CURRENT_STAFF.pin = newPin;
+      await saveAndRender();
+      showToast('Votre code a été mis à jour.');
+    }
+  });
 }
 
 /* =========================================================
