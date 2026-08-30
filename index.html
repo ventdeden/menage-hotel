@@ -245,6 +245,8 @@
   .room-card.is-done .note-toggle, .room-card.is-collected .note-toggle{background:rgba(255,255,255,.85);color:#7A5D0A;}
   .room-card.is-done .note-content, .room-card.is-collected .note-content{background:rgba(255,255,255,.95);}
   .room-foot{display:flex;align-items:center;justify-content:space-between;margin-top:8px;}
+  .reprise-star{font-size:16px;line-height:1;filter:drop-shadow(0 1px 1px rgba(0,0,0,.15));}
+  .room-card.is-done .reprise-star, .room-card.is-unavailable .reprise-star{filter:drop-shadow(0 1px 2px rgba(0,0,0,.35));}
   .check-mark{
     width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line);display:flex;
     align-items:center;justify-content:center;font-size:13px;color:transparent;flex-shrink:0;
@@ -412,7 +414,8 @@ function buildDefaultRooms(){
         linenCollectedBy: null,  // nom (snapshot) de la personne qui a collecté le linge
         linenCollectedById: null,// id de la personne de l'équipe linge
         linenCollectedAt: null,  // ISO string
-        receptionNote: null      // commentaire de la réception pour l'équipe ménage / l'équipe linge
+        receptionNote: null,     // commentaire de la réception pour l'équipe ménage / l'équipe linge
+        reprise: false        // chambre "à blanc" repassée/recontrôlée par la réception (étoile jaune)
       };
     }
   });
@@ -499,6 +502,7 @@ function normalizeState(state){
     if(!('linenCollectedById' in r)) r.linenCollectedById = null;
     if(!('linenCollectedAt' in r)) r.linenCollectedAt = null;
     if(!('receptionNote' in r)) r.receptionNote = null;
+    if(typeof r.reprise !== 'boolean') r.reprise = false;
   });
   return state;
 }
@@ -1065,6 +1069,7 @@ function renderAdminDashboard(app, role){
         <span><i style="background:var(--released)"></i> Chambre libérée (accessible)</span>
         <span><i style="background:var(--done)"></i> Chambre prête</span>
         <span><i style="background:var(--unavailable)"></i> Indisponible (hors service)</span>
+        <span>⭐ Chambre reprise</span>
       </div>
 
       <div class="toolbar">
@@ -1091,6 +1096,14 @@ function renderAdminDashboard(app, role){
             <button class="btn secondary" id="bulk-clear-type">Sans type</button>
           </div>
           ${hasUnavailableInSelection ? `<div class="info-line">Recouche/À blanc désactivés : la sélection contient au moins une chambre indisponible.</div>` : ''}
+        </div>
+        <div>
+          <div class="section-title" style="margin-bottom:6px;">Reprise — clic pour appliquer</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn secondary" id="bulk-reprise-on" style="background:#FFF7E3;color:#6B4F0A;border:1px solid var(--recouche);">⭐ Marquer reprise</button>
+            <button class="btn ghost" id="bulk-reprise-off">Retirer la reprise</button>
+          </div>
+          <div class="info-line">S'applique uniquement aux chambres « À blanc » de la sélection ; les autres sont ignorées.</div>
         </div>
         <div>
           <div class="section-title" style="margin-bottom:6px;">Assigner — clic sur une ou plusieurs personnes</div>
@@ -1173,6 +1186,8 @@ function renderAdminDashboard(app, role){
     document.getElementById('bulk-yellow').onclick = ()=>bulkSetType('recouche');
     document.getElementById('bulk-pink').onclick = ()=>bulkSetType('blanc');
     document.getElementById('bulk-clear-type').onclick = ()=>bulkSetType(null);
+    document.getElementById('bulk-reprise-on').onclick = ()=>bulkSetReprise(true);
+    document.getElementById('bulk-reprise-off').onclick = ()=>bulkSetReprise(false);
     document.getElementById('bulk-reset').onclick = ()=>bulkResetStatus();
     if(isReception){
       document.getElementById('bulk-mark-todo').onclick = ()=>bulkResetStatus();
@@ -1531,6 +1546,7 @@ async function performResetDay(){
     room.linenCollectedById=null;
     room.linenCollectedAt=null;
     room.receptionNote=null;
+    room.reprise=false;
     if(!keepUnavailable){
       room.unavailableBy=null;
       room.unavailableById=null;
@@ -1551,13 +1567,25 @@ async function bulkSetType(type){
       const r = STATE.rooms[num];
       if(r.status==='unavailable'){ skipped++; return; }
       r.type = type;
+      if(type!=='blanc') r.reprise = false; // la reprise ne concerne que les chambres à blanc
     });
     await saveAndRender();
     if(skipped) showToast(`Type appliqué (${skipped} chambre(s) indisponible(s) ignorée(s)).`);
     return;
   }
-  SELECTED_ROOMS.forEach(num=>{ STATE.rooms[num].type = null; });
+  SELECTED_ROOMS.forEach(num=>{ STATE.rooms[num].type = null; STATE.rooms[num].reprise = false; });
   await saveAndRender();
+}
+async function bulkSetReprise(val){
+  // Ne s'applique qu'aux chambres "à blanc" de la sélection ; les autres sont ignorées.
+  let skipped = 0;
+  SELECTED_ROOMS.forEach(num=>{
+    const r = STATE.rooms[num];
+    if(r.type!=='blanc'){ skipped++; return; }
+    r.reprise = val;
+  });
+  await saveAndRender();
+  if(skipped) showToast(`Reprise ${val?'appliquée':'retirée'} (${skipped} chambre(s) non « à blanc » ignorée(s)).`);
 }
 async function bulkToggleAssignStaff(staffId){
   // Si toutes les chambres sélectionnées ont déjà cette personne, on la retire de toutes ; sinon on l'ajoute à toutes.
@@ -1795,6 +1823,7 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
       </div>
       <div class="room-foot">
         ${r.type==='recouche' ? '<span class="pill yellow">Recouche</span>' : r.type==='blanc' ? '<span class="pill pink">À blanc</span>' : '<span class="pill neutral">—</span>'}
+        ${(r.type==='blanc' && r.reprise) ? '<span class="reprise-star" title="Chambre reprise">⭐</span>' : ''}
         <div class="check-mark ${checkMarkClass}">${checkMarkSymbol}</div>
       </div>
     </div>
@@ -1861,6 +1890,14 @@ function renderModal(){
           <button class="type-opt neutral ${!r.type?'active':''}" data-type="">Aucun</button>
         </div>
         ${r.status==='unavailable' ? `<div class="info-line">Chambre indisponible : le type de nettoyage ne peut pas être défini tant qu'elle n'est pas remise à disposition.</div>` : ''}
+
+        ${r.type==='blanc' ? `
+        <div class="group-label">Reprise</div>
+        <div class="type-row">
+          <button class="type-opt neutral ${r.reprise?'active':''}" data-reprise="1" style="${r.reprise?'background:#FFF7E3;border-color:var(--recouche);color:#6B4F0A;':''}">⭐ Chambre reprise</button>
+        </div>
+        <div class="info-line">Une étoile jaune apparaît sur sa carte pour signaler qu'elle a été reprise.</div>
+        ` : ''}
 
         <div class="group-label">Assignée à (plusieurs personnes possibles)</div>
         <div class="type-row" style="flex-wrap:wrap;">
@@ -1979,10 +2016,19 @@ function renderModal(){
         const newType = btn.dataset.type || null;
         if(r.status==='unavailable' && newType) return; // pas de type sur une chambre indisponible
         r.type = newType;
+        if(newType!=='blanc') r.reprise = false; // la reprise ne concerne que les chambres à blanc
         await saveAndRender();
         renderModal();
       };
     });
+    const repriseBtn = overlay.querySelector('[data-reprise]');
+    if(repriseBtn){
+      repriseBtn.onclick = async ()=>{
+        r.reprise = !r.reprise;
+        await saveAndRender();
+        renderModal();
+      };
+    }
     overlay.querySelectorAll('[data-assign]').forEach(btn=>{
       btn.onclick = async ()=>{
         const sid = btn.dataset.assign;
@@ -2018,6 +2064,7 @@ function renderModal(){
           r.unavailableAt = new Date().toISOString();
           r.released = false; // une chambre indisponible ne peut pas être libérée
           r.type = null; // ni être en recouche/à blanc
+          r.reprise = false;
         } else {
           r.doneBy = null; r.doneById = null; r.doneAt = null;
           r.unavailableBy = null; r.unavailableById = null; r.unavailableAt = null;
@@ -2201,6 +2248,7 @@ function renderStaffDashboard(app){
         <span><i style="background:var(--released)"></i> Libérée (accès autorisé)</span>
         <span><i style="background:var(--done)"></i> Prête</span>
         <span><i style="background:var(--unavailable)"></i> Indisponible (hors service)</span>
+        <span>⭐ Chambre reprise</span>
       </div>
 
       <div class="filter-tabs">
@@ -2260,6 +2308,7 @@ function renderLaundryDashboard(app){
         <span><i style="background:var(--blanc)"></i> À blanc (client parti)</span>
         <span><i style="background:var(--released)"></i> Libérée (accès autorisé)</span>
         <span><i style="background:var(--accent)"></i> Linge collecté</span>
+        <span>⭐ Chambre reprise</span>
       </div>
 
       <p class="sub" style="margin:-4px 0 18px;">Seules les chambres à blanc et libérées par la réception apparaissent ici. Cliquez sur une chambre une fois le linge collecté.</p>
