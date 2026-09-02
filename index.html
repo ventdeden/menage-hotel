@@ -453,6 +453,10 @@ function formatDateFr(dateKey){
    ÉTAT LOCAL
    ========================================================= */
 let STATE = null;           // { rooms, staff, adminPin, lastResetISO }
+let SYNCED_SNAPSHOT = null;  // dernière copie connue du serveur : sert de référence pour ne
+                              // synchroniser que les champs réellement modifiés localement
+                              // (voir persist()), afin que deux appareils ne s'écrasent jamais
+                              // mutuellement sur des données qu'ils n'ont pas touchées.
 let VIEW = 'start';         // start | admin-pin | staff-pick | staff-pin | admin | staff
 let PENDING_STAFF = null;   // staff object mid-login
 let PIN_BUFFER = '';
@@ -520,7 +524,7 @@ async function migrateLegacyHistory(){
     await pruneHistory();
   }catch(e){ /* si la migration échoue, on retentera au prochain chargement */ return; }
   delete STATE.history;
-  await persist();
+  await persist(true); // écriture complète : nécessaire pour que le champ "history" hérité disparaisse réellement du document
 }
 
 async function loadState(){
@@ -528,9 +532,12 @@ async function loadState(){
     const snap = await STATE_DOC.get();
     if(snap.exists && snap.data().payload){
       STATE = normalizeState(JSON.parse(snap.data().payload));
+      SYNCED_SNAPSHOT = cloneState(STATE);
       await migrateLegacyHistory();
     } else {
       // Aucun document distant : il s'agit d'un tout premier démarrage légitime, on initialise.
+      // SYNCED_SNAPSHOT reste `null` : persist() saura qu'il s'agit du tout premier
+      // enregistrement et écrira l'état complet sans tenter de fusion.
       STATE = { rooms: buildDefaultRooms(), staff: [], laundryStaff: [], adminPin:'0000', receptionPin:'1111', lastResetISO: new Date().toISOString() };
       await persist();
     }
@@ -545,6 +552,7 @@ async function loadState(){
       const snap2 = await STATE_DOC.get();
       if(snap2.exists && snap2.data().payload){
         STATE = normalizeState(JSON.parse(snap2.data().payload));
+        SYNCED_SNAPSHOT = cloneState(STATE);
         LOADING = false;
         LOAD_ERROR = false;
         startRealtimeSync();
@@ -564,8 +572,95 @@ async function retryLoadState(){
   render();
 }
 
-async function persist(){
-  await STATE_DOC.set({payload: JSON.stringify(STATE), updatedAt: Date.now()});
+function cloneState(state){ return JSON.parse(JSON.stringify(state)); }
+
+/* Recompose un tableau de membres (équipe ménage / collecte du linge) sur la base serveur :
+   applique les ajouts, modifications et suppressions détectés localement (entre `baseline` et
+   `current`) sans toucher aux membres que ce même appareil n'a pas modifiés — au cas où un autre
+   admin aurait, entre-temps, modifié un AUTRE membre de la même équipe. */
+function mergeMemberList(serverArr, baselineArr, currentArr){
+  const baseline = new Map((baselineArr||[]).map(m=>[m.id, m]));
+  const current = new Map((currentArr||[]).map(m=>[m.id, m]));
+  let result = (serverArr||[]).slice();
+  baseline.forEach((m, id)=>{
+    if(!current.has(id)) result = result.filter(x=>x.id!==id); // retiré localement
+  });
+  current.forEach((m, id)=>{
+    const before = baseline.get(id);
+    if(!before || JSON.stringify(before)!==JSON.stringify(m)){
+      const idx = result.findIndex(x=>x.id===id);
+      if(idx>=0) result[idx] = m; else result.push(m); // ajouté ou modifié localement
+    }
+  });
+  return result;
+}
+
+/* Recale CURRENT_STAFF / CURRENT_LAUNDRY sur la nouvelle référence STATE après un remplacement
+   complet de l'objet STATE (fusion serveur, ou mise à jour temps réel reçue d'un autre appareil). */
+function resyncCurrentProfiles(){
+  if(CURRENT_STAFF){
+    const fresh = STATE.staff.find(s=>s.id===CURRENT_STAFF.id);
+    if(fresh) CURRENT_STAFF = fresh;
+  }
+  if(CURRENT_LAUNDRY){
+    const fresh = STATE.laundryStaff.find(s=>s.id===CURRENT_LAUNDRY.id);
+    if(fresh) CURRENT_LAUNDRY = fresh;
+  }
+}
+
+/* Enregistre les changements locaux sans jamais écraser les données que CET appareil n'a pas
+   lui-même modifiées. Principe : on compare STATE à SYNCED_SNAPSHOT (dernière copie du serveur
+   connue) pour savoir précisément QUOI a changé localement (telle(s) chambre(s), l'équipe, un
+   code...), puis on rejoue uniquement ces changements sur la version la plus fraîche du document
+   côté serveur, à l'intérieur d'une transaction Firestore. Ainsi, deux appareils qui modifient des
+   chambres différentes en même temps ne s'écrasent plus jamais l'un l'autre — même si l'un des
+   deux avait une copie locale périmée (par exemple parce qu'une fenêtre était restée ouverte). */
+async function persist(force){
+  if(SYNCED_SNAPSHOT === null || force){
+    // Tout premier enregistrement, ou écriture complète volontaire (ex. migration ponctuelle) :
+    // rien à fusionner.
+    await STATE_DOC.set({payload: JSON.stringify(STATE), updatedAt: Date.now()});
+    SYNCED_SNAPSHOT = cloneState(STATE);
+    return;
+  }
+
+  const baseline = SYNCED_SNAPSHOT;
+  const changedRooms = Object.keys(STATE.rooms).filter(num=>
+    JSON.stringify(STATE.rooms[num]) !== JSON.stringify(baseline.rooms ? baseline.rooms[num] : undefined)
+  );
+  const staffChanged = JSON.stringify(STATE.staff) !== JSON.stringify(baseline.staff);
+  const laundryStaffChanged = JSON.stringify(STATE.laundryStaff) !== JSON.stringify(baseline.laundryStaff);
+  const adminPinChanged = STATE.adminPin !== baseline.adminPin;
+  const receptionPinChanged = STATE.receptionPin !== baseline.receptionPin;
+  const lastResetChanged = STATE.lastResetISO !== baseline.lastResetISO;
+
+  if(!changedRooms.length && !staffChanged && !laundryStaffChanged && !adminPinChanged && !receptionPinChanged && !lastResetChanged){
+    return; // rien à synchroniser (ne devrait pas arriver, mais évite une écriture inutile)
+  }
+
+  const merged = await db.runTransaction(async (tx)=>{
+    const snap = await tx.get(STATE_DOC);
+    let serverState;
+    if(snap.exists && snap.data().payload){
+      serverState = normalizeState(JSON.parse(snap.data().payload));
+    } else {
+      serverState = { rooms: buildDefaultRooms(), staff: [], laundryStaff: [], adminPin:'0000', receptionPin:'1111', lastResetISO: new Date().toISOString() };
+    }
+    changedRooms.forEach(num=>{
+      if(STATE.rooms[num]) serverState.rooms[num] = STATE.rooms[num];
+    });
+    if(staffChanged) serverState.staff = mergeMemberList(serverState.staff, baseline.staff, STATE.staff);
+    if(laundryStaffChanged) serverState.laundryStaff = mergeMemberList(serverState.laundryStaff, baseline.laundryStaff, STATE.laundryStaff);
+    if(adminPinChanged) serverState.adminPin = STATE.adminPin;
+    if(receptionPinChanged) serverState.receptionPin = STATE.receptionPin;
+    if(lastResetChanged) serverState.lastResetISO = STATE.lastResetISO;
+    tx.set(STATE_DOC, {payload: JSON.stringify(serverState), updatedAt: Date.now()});
+    return serverState;
+  });
+
+  STATE = normalizeState(merged);
+  SYNCED_SNAPSHOT = cloneState(STATE);
+  resyncCurrentProfiles();
 }
 
 let SAVING = false;
@@ -574,9 +669,10 @@ async function saveAndRender(){
   try{
     SAVING = true;
     await persist();
+    render(); // réconcilie l'affichage avec l'état fusionné côté serveur (voir persist())
   }catch(e){
     showToast("Erreur de synchronisation — nouvel essai...");
-    try{ await persist(); }catch(e2){ showToast("Impossible d'enregistrer. Vérifiez la connexion."); }
+    try{ await persist(); render(); }catch(e2){ showToast("Impossible d'enregistrer. Vérifiez la connexion."); }
   }finally{
     SAVING = false;
   }
@@ -595,11 +691,8 @@ function startRealtimeSync(){
     const current = JSON.stringify(STATE);
     if(incoming !== current){
       STATE = normalizeState(JSON.parse(incoming));
-      // resync CURRENT_STAFF snapshot if still exists
-      if(CURRENT_STAFF){
-        const fresh = STATE.staff.find(s=>s.id===CURRENT_STAFF.id);
-        if(fresh) CURRENT_STAFF = fresh;
-      }
+      SYNCED_SNAPSHOT = cloneState(STATE);
+      resyncCurrentProfiles();
       render();
     }
   }, err=>{ /* silent */ });
