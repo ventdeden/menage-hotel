@@ -608,13 +608,43 @@ function resyncCurrentProfiles(){
   }
 }
 
+/* Fusionne un tableau d'identifiants (ex. assignedTo d'une chambre) sur la base serveur : rejoue
+   les ajouts/retraits détectés localement (entre `baseline` et `current`) sans toucher aux
+   éventuels ajouts/retraits qu'un autre appareil aurait faits entre-temps sur ce même tableau. */
+function mergeIdSet(serverArr, baselineArr, currentArr){
+  const baseline = new Set(baselineArr||[]);
+  const current = new Set(currentArr||[]);
+  const result = new Set(serverArr||[]);
+  baseline.forEach(id=>{ if(!current.has(id)) result.delete(id); }); // retiré localement
+  current.forEach(id=>{ if(!baseline.has(id)) result.add(id); });    // ajouté localement
+  return Array.from(result);
+}
+
+/* Liste des champs d'une chambre suivis individuellement par persist() (voir plus bas), pour
+   qu'une modification sur un champ n'écrase jamais un autre champ modifié entre-temps par
+   quelqu'un d'autre sur cette même chambre (ex. un problème technique signalé pendant qu'une
+   autre personne assigne la chambre). */
+const ROOM_FIELDS = ['building','type','status','assignedTo','doneBy','doneById','doneAt','released',
+  'techIssue','linenCollected','linenCollectedBy','linenCollectedById','linenCollectedAt',
+  'receptionNote','unavailableBy','unavailableById','unavailableAt','reprise'];
+
+/* Renvoie la liste des champs d'une chambre qui diffèrent entre deux copies (baseline / actuelle). */
+function diffRoomFields(baselineRoom, currentRoom){
+  return ROOM_FIELDS.filter(f=>
+    JSON.stringify(baselineRoom ? baselineRoom[f] : undefined) !== JSON.stringify(currentRoom[f])
+  );
+}
+
 /* Enregistre les changements locaux sans jamais écraser les données que CET appareil n'a pas
    lui-même modifiées. Principe : on compare STATE à SYNCED_SNAPSHOT (dernière copie du serveur
-   connue) pour savoir précisément QUOI a changé localement (telle(s) chambre(s), l'équipe, un
-   code...), puis on rejoue uniquement ces changements sur la version la plus fraîche du document
-   côté serveur, à l'intérieur d'une transaction Firestore. Ainsi, deux appareils qui modifient des
-   chambres différentes en même temps ne s'écrasent plus jamais l'un l'autre — même si l'un des
-   deux avait une copie locale périmée (par exemple parce qu'une fenêtre était restée ouverte). */
+   connue) pour savoir précisément QUOI a changé localement — jusqu'au niveau de chaque champ
+   d'une chambre (statut, type, assignation, problème technique...) — puis on rejoue uniquement
+   ces changements sur la version la plus fraîche du document côté serveur, à l'intérieur d'une
+   transaction Firestore. Ainsi, deux appareils qui modifient des champs différents, y compris sur
+   la MÊME chambre, en même temps ne s'écrasent plus mutuellement — même si l'un des deux avait
+   une copie locale périmée (par exemple parce qu'une fenêtre était restée ouverte). Seul un
+   même champ modifié par les deux appareils à l'identique instant se résout en dernier écrivain
+   gagnant, pour ce champ précis uniquement. */
 async function persist(force){
   if(SYNCED_SNAPSHOT === null || force){
     // Tout premier enregistrement, ou écriture complète volontaire (ex. migration ponctuelle) :
@@ -625,9 +655,12 @@ async function persist(force){
   }
 
   const baseline = SYNCED_SNAPSHOT;
-  const changedRooms = Object.keys(STATE.rooms).filter(num=>
-    JSON.stringify(STATE.rooms[num]) !== JSON.stringify(baseline.rooms ? baseline.rooms[num] : undefined)
-  );
+  const roomFieldChanges = {}; // { num: ['status','doneBy',...] }
+  Object.keys(STATE.rooms).forEach(num=>{
+    const changed = diffRoomFields(baseline.rooms ? baseline.rooms[num] : undefined, STATE.rooms[num]);
+    if(changed.length) roomFieldChanges[num] = changed;
+  });
+  const changedRooms = Object.keys(roomFieldChanges);
   const staffChanged = JSON.stringify(STATE.staff) !== JSON.stringify(baseline.staff);
   const laundryStaffChanged = JSON.stringify(STATE.laundryStaff) !== JSON.stringify(baseline.laundryStaff);
   const adminPinChanged = STATE.adminPin !== baseline.adminPin;
@@ -647,7 +680,20 @@ async function persist(force){
       serverState = { rooms: buildDefaultRooms(), staff: [], laundryStaff: [], adminPin:'0000', receptionPin:'1111', lastResetISO: new Date().toISOString() };
     }
     changedRooms.forEach(num=>{
-      if(STATE.rooms[num]) serverState.rooms[num] = STATE.rooms[num];
+      if(!STATE.rooms[num]) return;
+      if(!serverState.rooms[num]) serverState.rooms[num] = cloneState(STATE.rooms[num]);
+      const baselineRoom = baseline.rooms ? baseline.rooms[num] : undefined;
+      roomFieldChanges[num].forEach(field=>{
+        if(field==='assignedTo'){
+          serverState.rooms[num].assignedTo = mergeIdSet(
+            serverState.rooms[num].assignedTo,
+            baselineRoom ? baselineRoom.assignedTo : [],
+            STATE.rooms[num].assignedTo
+          );
+        } else {
+          serverState.rooms[num][field] = STATE.rooms[num][field];
+        }
+      });
     });
     if(staffChanged) serverState.staff = mergeMemberList(serverState.staff, baseline.staff, STATE.staff);
     if(laundryStaffChanged) serverState.laundryStaff = mergeMemberList(serverState.laundryStaff, baseline.laundryStaff, STATE.laundryStaff);
