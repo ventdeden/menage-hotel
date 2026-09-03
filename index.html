@@ -167,6 +167,9 @@
   }
   .room-card.type-recouche{background:linear-gradient(180deg, #FFF7E3 0%, #fff 46%);border-color:#EBCE8A;}
   .room-card.type-blanc{background:linear-gradient(180deg, #FDEDF0 0%, #fff 46%);border-color:#EAB3BE;}
+  .room-card.is-dnd{background:linear-gradient(180deg, #DCE0DE 0%, #EDEFEE 100%);border-color:#AEB6B2;}
+  .room-card.is-dnd .pill.yellow{background:var(--recouche);color:var(--recouche-ink);}
+  .room-card.is-dnd::before{border-color:#AEB6B2;}
   .room-card.is-done{background:var(--done);border-color:var(--done);opacity:1;}
   .room-card.is-done .room-num, .room-card.is-done .room-sub{color:#fff;}
   .room-card.is-done .pill{background:rgba(255,255,255,.28);color:#fff;}
@@ -230,6 +233,16 @@
   .tech-issue-btn.remove:hover{background:#fff;color:#C0392B;}
   .room-card.is-done .tech-issue-btn{color:#fff;border-color:#fff;background:transparent;}
   .room-card.is-done .tech-issue-btn:hover{background:#fff;color:#C0392B;}
+  .dnd-toggle-btn{
+    display:inline-block;margin-top:4px;margin-left:6px;font-size:10.5px;font-weight:700;
+    color:#5B655F;background:#fff;border:1px solid #9AA39C;border-radius:999px;
+    padding:3px 8px;cursor:pointer;
+  }
+  .dnd-toggle-btn:hover{background:#9AA39C;color:#fff;}
+  .dnd-toggle-btn.active{background:#9AA39C;color:#fff;}
+  .dnd-toggle-btn.active:hover{background:#fff;color:#5B655F;}
+  .room-card.is-done .dnd-toggle-btn{color:#fff;border-color:#fff;background:transparent;}
+  .room-card.is-done .dnd-toggle-btn:hover{background:#fff;color:#5B655F;}
   .note-toggle{
     display:flex;align-items:center;gap:6px;width:100%;margin-top:6px;padding:6px 8px;
     background:#F2EEE0;border:1px solid #E3D9AE;border-radius:8px;font-size:10.5px;font-weight:700;
@@ -247,6 +260,7 @@
   .room-foot{display:flex;align-items:center;justify-content:space-between;margin-top:8px;}
   .reprise-star{font-size:16px;line-height:1;filter:drop-shadow(0 1px 1px rgba(0,0,0,.15));}
   .room-card.is-done .reprise-star, .room-card.is-unavailable .reprise-star{filter:drop-shadow(0 1px 2px rgba(0,0,0,.35));}
+  .dnd-cross{font-size:16px;line-height:1;font-weight:800;color:var(--danger);}
   .check-mark{
     width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line);display:flex;
     align-items:center;justify-content:center;font-size:13px;color:transparent;flex-shrink:0;
@@ -415,7 +429,10 @@ function buildDefaultRooms(){
         linenCollectedById: null,// id de la personne de l'équipe linge
         linenCollectedAt: null,  // ISO string
         receptionNote: null,     // commentaire de la réception pour l'équipe ménage / l'équipe linge
-        reprise: false        // chambre "à blanc" repassée/recontrôlée par la réception (étoile jaune)
+        reprise: false,        // chambre "à blanc" repassée/recontrôlée par la réception (étoile jaune)
+        doNotDisturb: false,   // chambre "recouche" à ne pas déranger : le ménage ne peut pas la marquer prête (croix rouge)
+        doNotDisturbBy: null,  // nom de la personne qui a posé "ne pas déranger" (réception/admin/membre de l'équipe)
+        doNotDisturbById: null // id du membre de l'équipe ménage, ou null si posé par la réception/admin
       };
     }
   });
@@ -507,6 +524,9 @@ function normalizeState(state){
     if(!('linenCollectedAt' in r)) r.linenCollectedAt = null;
     if(!('receptionNote' in r)) r.receptionNote = null;
     if(typeof r.reprise !== 'boolean') r.reprise = false;
+    if(typeof r.doNotDisturb !== 'boolean') r.doNotDisturb = false;
+    if(!('doNotDisturbBy' in r)) r.doNotDisturbBy = null;
+    if(!('doNotDisturbById' in r)) r.doNotDisturbById = null;
   });
   return state;
 }
@@ -626,7 +646,7 @@ function mergeIdSet(serverArr, baselineArr, currentArr){
    autre personne assigne la chambre). */
 const ROOM_FIELDS = ['building','type','status','assignedTo','doneBy','doneById','doneAt','released',
   'techIssue','linenCollected','linenCollectedBy','linenCollectedById','linenCollectedAt',
-  'receptionNote','unavailableBy','unavailableById','unavailableAt','reprise'];
+  'receptionNote','unavailableBy','unavailableById','unavailableAt','reprise','doNotDisturb','doNotDisturbBy','doNotDisturbById'];
 
 /* Renvoie la liste des champs d'une chambre qui diffèrent entre deux copies (baseline / actuelle). */
 function diffRoomFields(baselineRoom, currentRoom){
@@ -1209,6 +1229,7 @@ function renderAdminDashboard(app, role){
         <span><i style="background:var(--done)"></i> Chambre prête</span>
         <span><i style="background:var(--unavailable)"></i> Indisponible (hors service)</span>
         <span>⭐ Chambre reprise</span>
+        <span>✕ Ne pas déranger</span>
       </div>
 
       <div class="toolbar">
@@ -1243,6 +1264,14 @@ function renderAdminDashboard(app, role){
             <button class="btn ghost" id="bulk-reprise-off">Retirer la reprise</button>
           </div>
           <div class="info-line">S'applique uniquement aux chambres « À blanc » de la sélection ; les autres sont ignorées.</div>
+        </div>
+        <div>
+          <div class="section-title" style="margin-bottom:6px;">Ne pas déranger — clic pour appliquer</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn secondary" id="bulk-dnd-on" style="background:#E3E6E4;color:#3A423D;border:1px solid #9AA39C;">✕ Marquer ne pas déranger</button>
+            <button class="btn ghost" id="bulk-dnd-off">Retirer ne pas déranger</button>
+          </div>
+          <div class="info-line">S'applique uniquement aux chambres « Recouche » de la sélection ; les autres sont ignorées.</div>
         </div>
         <div>
           <div class="section-title" style="margin-bottom:6px;">Assigner — clic sur une ou plusieurs personnes</div>
@@ -1327,6 +1356,8 @@ function renderAdminDashboard(app, role){
     document.getElementById('bulk-clear-type').onclick = ()=>bulkSetType(null);
     document.getElementById('bulk-reprise-on').onclick = ()=>bulkSetReprise(true);
     document.getElementById('bulk-reprise-off').onclick = ()=>bulkSetReprise(false);
+    document.getElementById('bulk-dnd-on').onclick = ()=>bulkSetDoNotDisturb(true);
+    document.getElementById('bulk-dnd-off').onclick = ()=>bulkSetDoNotDisturb(false);
     document.getElementById('bulk-reset').onclick = ()=>bulkResetStatus();
     if(isReception){
       document.getElementById('bulk-mark-todo').onclick = ()=>bulkResetStatus();
@@ -1686,6 +1717,9 @@ async function performResetDay(){
     room.linenCollectedAt=null;
     room.receptionNote=null;
     room.reprise=false;
+    room.doNotDisturb=false;
+    room.doNotDisturbBy=null;
+    room.doNotDisturbById=null;
     if(!keepUnavailable){
       room.unavailableBy=null;
       room.unavailableById=null;
@@ -1707,12 +1741,16 @@ async function bulkSetType(type){
       if(r.status==='unavailable'){ skipped++; return; }
       r.type = type;
       if(type!=='blanc') r.reprise = false; // la reprise ne concerne que les chambres à blanc
+      if(type!=='recouche'){ r.doNotDisturb = false; r.doNotDisturbBy = null; r.doNotDisturbById = null; } // ne pas déranger ne concerne que les chambres en recouche
     });
     await saveAndRender();
     if(skipped) showToast(`Type appliqué (${skipped} chambre(s) indisponible(s) ignorée(s)).`);
     return;
   }
-  SELECTED_ROOMS.forEach(num=>{ STATE.rooms[num].type = null; STATE.rooms[num].reprise = false; });
+  SELECTED_ROOMS.forEach(num=>{
+    const r = STATE.rooms[num];
+    r.type = null; r.reprise = false; r.doNotDisturb = false; r.doNotDisturbBy = null; r.doNotDisturbById = null;
+  });
   await saveAndRender();
 }
 async function bulkSetReprise(val){
@@ -1725,6 +1763,20 @@ async function bulkSetReprise(val){
   });
   await saveAndRender();
   if(skipped) showToast(`Reprise ${val?'appliquée':'retirée'} (${skipped} chambre(s) non « à blanc » ignorée(s)).`);
+}
+async function bulkSetDoNotDisturb(val){
+  // Ne s'applique qu'aux chambres "recouche" de la sélection ; les autres sont ignorées.
+  let skipped = 0;
+  const actorLabel = VIEW==='reception' ? 'Réception' : 'Admin';
+  SELECTED_ROOMS.forEach(num=>{
+    const r = STATE.rooms[num];
+    if(r.type!=='recouche'){ skipped++; return; }
+    r.doNotDisturb = val;
+    r.doNotDisturbBy = val ? actorLabel : null;
+    r.doNotDisturbById = null;
+  });
+  await saveAndRender();
+  if(skipped) showToast(`Ne pas déranger ${val?'appliqué':'retiré'} (${skipped} chambre(s) non « recouche » ignorée(s)).`);
 }
 async function bulkToggleAssignStaff(staffId){
   // Si toutes les chambres sélectionnées ont déjà cette personne, on la retire de toutes ; sinon on l'ajoute à toutes.
@@ -1871,6 +1923,13 @@ function renderRoomGroups(container, groups, {isAdmin, mode, roomsSource}){
           onRemoveTechIssue(num);
         };
       }
+      const dndToggleBtnEl = card.querySelector('[data-dnd-toggle]');
+      if(dndToggleBtnEl){
+        dndToggleBtnEl.onclick = (e)=>{
+          e.stopPropagation();
+          onToggleDoNotDisturb(num);
+        };
+      }
       const noteToggleBtn = card.querySelector('[data-note-toggle]');
       if(noteToggleBtn){
         noteToggleBtn.onclick = (e)=>{
@@ -1890,6 +1949,7 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
   const typeClass = r.type==='recouche' ? 'type-recouche' : r.type==='blanc' ? 'type-blanc' : '';
   const doneClass = (mode!=='linen' && r.status==='done') ? 'is-done' : '';
   const unavailableClass = (mode!=='linen' && r.status==='unavailable') ? 'is-unavailable' : '';
+  const dndClass = (r.type==='recouche' && r.doNotDisturb) ? 'is-dnd' : '';
   const collectedClass = mode==='linen' ? (r.linenCollected ? 'is-collected' : '') : (r.linenCollected ? 'is-linen-collected' : '');
   const releasedClass = (r.released && r.status!=='done') ? 'is-released' : '';
   const issueClass = r.techIssue ? 'has-issue' : '';
@@ -1926,6 +1986,12 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
       ? `<button type="button" class="tech-issue-btn remove" data-issue-remove="${num}">⚠ Retirer le problème technique</button>`
       : `<button type="button" class="tech-issue-btn" data-issue-report="${num}">Signaler un problème technique</button>`;
   }
+  let dndToggleBtn = '';
+  if(!historic && mode==='staff' && !SELECT_MODE && r.type==='recouche'){
+    dndToggleBtn = r.doNotDisturb
+      ? `<button type="button" class="dnd-toggle-btn active" data-dnd-toggle="${num}">✕ Retirer ne pas déranger</button>`
+      : `<button type="button" class="dnd-toggle-btn" data-dnd-toggle="${num}">Ne pas déranger</button>`;
+  }
   // La chambre "indisponible" est gérée uniquement par la réception (modale admin) ;
   // l'équipe ménage n'a pas de bouton pour la marquer/la retirer, mais peut toujours
   // la cocher "prête" une fois faite (voir onStaffRoomClick).
@@ -1949,7 +2015,7 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
   const checkMarkSymbol = mode==='linen' ? (r.linenCollected?'✓':'') : (r.status==='done' ? '✓' : r.status==='unavailable' ? '⊘' : '');
   const cardStateClasses = historic ? 'history-static' : `${selClass} ${SELECTED_ROOMS.has(num)?'selected':''}`;
   return `
-    <div class="room-card ${typeClass} ${doneClass} ${unavailableClass} ${collectedClass} ${releasedClass} ${issueClass} ${cardStateClasses}" data-room="${num}">
+    <div class="room-card ${typeClass} ${doneClass} ${unavailableClass} ${dndClass} ${collectedClass} ${releasedClass} ${issueClass} ${cardStateClasses}" data-room="${num}">
       ${!historic ? `<div class="select-box ${selectedOn}">✓</div>` : ''}
       ${mode!=='linen' ? linenFlag : ''}
       <div>
@@ -1958,11 +2024,13 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
         ${(mode!=='linen' && r.techIssue) ? `<div class="issue-pill" title="${escapeHtml(r.techIssue)}">⚠ ${escapeHtml(r.techIssue)}</div>` : ''}
         ${selfAssignBtn}
         ${issueBtn}
+        ${dndToggleBtn}
         ${noteDropdown}
       </div>
       <div class="room-foot">
         ${r.type==='recouche' ? '<span class="pill yellow">Recouche</span>' : r.type==='blanc' ? '<span class="pill pink">À blanc</span>' : '<span class="pill neutral">—</span>'}
         ${(r.type==='blanc' && r.reprise) ? '<span class="reprise-star" title="Chambre reprise">⭐</span>' : ''}
+        ${(r.type==='recouche' && r.doNotDisturb) ? `<span class="dnd-cross" title="Ne pas déranger${r.doNotDisturbBy ? ' · posé par '+escapeHtml(r.doNotDisturbBy) : ''}">✕</span>` : ''}
         <div class="check-mark ${checkMarkClass}">${checkMarkSymbol}</div>
       </div>
     </div>
@@ -2036,6 +2104,14 @@ function renderModal(){
           <button class="type-opt neutral ${r.reprise?'active':''}" data-reprise="1" style="${r.reprise?'background:#FFF7E3;border-color:var(--recouche);color:#6B4F0A;':''}">⭐ Chambre reprise</button>
         </div>
         <div class="info-line">Une étoile jaune apparaît sur sa carte pour signaler qu'elle a été reprise.</div>
+        ` : ''}
+
+        ${r.type==='recouche' ? `
+        <div class="group-label">Ne pas déranger</div>
+        <div class="type-row">
+          <button class="type-opt neutral ${r.doNotDisturb?'active':''}" data-dnd="1" style="${r.doNotDisturb?'background:#E3E6E4;border-color:#9AA39C;color:#3A423D;':''}">✕ Ne pas déranger</button>
+        </div>
+        <div class="info-line">${r.doNotDisturb ? `Posé par ${escapeHtml(r.doNotDisturbBy||'')} — chambre grisée sur sa carte : l'équipe ménage ne peut pas la marquer prête tant que ce statut est actif.` : "Le client ne souhaite pas être dérangé : la carte passe en gris et l'équipe ménage ne pourra pas la marquer prête."}</div>
         ` : ''}
 
         <div class="group-label">Assignée à (plusieurs personnes possibles)</div>
@@ -2156,6 +2232,7 @@ function renderModal(){
         if(r.status==='unavailable' && newType) return; // pas de type sur une chambre indisponible
         r.type = newType;
         if(newType!=='blanc') r.reprise = false; // la reprise ne concerne que les chambres à blanc
+        if(newType!=='recouche'){ r.doNotDisturb = false; r.doNotDisturbBy = null; r.doNotDisturbById = null; } // ne pas déranger ne concerne que les chambres en recouche
         await saveAndRender();
         renderModal();
       };
@@ -2164,6 +2241,21 @@ function renderModal(){
     if(repriseBtn){
       repriseBtn.onclick = async ()=>{
         r.reprise = !r.reprise;
+        await saveAndRender();
+        renderModal();
+      };
+    }
+    const dndBtn = overlay.querySelector('[data-dnd]');
+    if(dndBtn){
+      dndBtn.onclick = async ()=>{
+        r.doNotDisturb = !r.doNotDisturb;
+        if(r.doNotDisturb){
+          r.doNotDisturbBy = VIEW==='reception' ? 'Réception' : 'Admin';
+          r.doNotDisturbById = null;
+        } else {
+          r.doNotDisturbBy = null;
+          r.doNotDisturbById = null;
+        }
         await saveAndRender();
         renderModal();
       };
@@ -2204,6 +2296,9 @@ function renderModal(){
           r.released = false; // une chambre indisponible ne peut pas être libérée
           r.type = null; // ni être en recouche/à blanc
           r.reprise = false;
+          r.doNotDisturb = false;
+          r.doNotDisturbBy = null;
+          r.doNotDisturbById = null;
         } else {
           r.doneBy = null; r.doneById = null; r.doneAt = null;
           r.unavailableBy = null; r.unavailableById = null; r.unavailableAt = null;
@@ -2388,6 +2483,7 @@ function renderStaffDashboard(app){
         <span><i style="background:var(--done)"></i> Prête</span>
         <span><i style="background:var(--unavailable)"></i> Indisponible (hors service)</span>
         <span>⭐ Chambre reprise</span>
+        <span>✕ Ne pas déranger</span>
       </div>
 
       <div class="filter-tabs">
@@ -2540,6 +2636,13 @@ async function onStaffRoomClick(num){
     return;
   }
 
+  // Chambre "recouche" marquée "Ne pas déranger" par la réception : le client ne souhaite pas
+  // être dérangé, l'équipe ménage ne peut donc pas la marquer prête tant que ce statut est actif.
+  if(r.type==='recouche' && r.doNotDisturb){
+    showToast('Chambre en « Ne pas déranger » : le client ne souhaite pas être dérangé.');
+    return;
+  }
+
   // Statut "à faire" (ou "indisponible")
   if(!iAmAssigned && r.assignedTo.length){
     if(STAFF_FILTER!=='all'){
@@ -2559,6 +2662,56 @@ async function onStaffRoomClick(num){
     return;
   }
   await markRoomDoneByMe(num);
+}
+
+/* Permet à l'équipe ménage de poser ou retirer "Ne pas déranger" sur une chambre recouche.
+   Poser le statut est une action directe (comme signaler un problème technique). Le retirer
+   demande en revanche une confirmation dès lors que ce n'est pas la personne connectée qui
+   l'avait posé elle-même (réception, admin, ou un(e) collègue) — pour éviter qu'un simple clic
+   n'annule par erreur une consigne du client. */
+/* Permet à l'équipe ménage de poser ou retirer "Ne pas déranger" sur une chambre recouche.
+   Poser le statut demande une confirmation (pour éviter un clic accidentel qui empêcherait la
+   chambre d'être faite). Le retirer est direct si c'est la personne connectée qui l'avait posé
+   elle-même, mais demande aussi confirmation si c'est quelqu'un d'autre (réception, admin, ou
+   un(e) collègue) — pour éviter qu'un simple clic n'annule par erreur une consigne du client. */
+function onToggleDoNotDisturb(num){
+  const r = STATE.rooms[num];
+  if(!r.doNotDisturb){
+    openConfirmModal({
+      title:`Chambre ${num}`,
+      message:`Voulez-vous vraiment marquer cette chambre « Ne pas déranger » ?\n\nL'équipe ménage ne pourra plus la marquer prête tant que ce statut sera actif.`,
+      confirmLabel:'Ne pas déranger',
+      onConfirm: async ()=>{
+        const room = STATE.rooms[num];
+        room.doNotDisturb = true;
+        room.doNotDisturbBy = CURRENT_STAFF.name;
+        room.doNotDisturbById = CURRENT_STAFF.id;
+        await saveAndRender();
+      }
+    });
+    return;
+  }
+  if(r.doNotDisturbById === CURRENT_STAFF.id){
+    // Posé par moi-même : je peux le retirer directement, sans confirmation.
+    r.doNotDisturb = false;
+    r.doNotDisturbBy = null;
+    r.doNotDisturbById = null;
+    saveAndRender();
+    return;
+  }
+  openConfirmModal({
+    title:`Chambre ${num}`,
+    message:`Le statut « Ne pas déranger » a été posé par ${r.doNotDisturbBy || "quelqu'un d'autre"}.\n\nÊtes-vous sûr(e) de vouloir le retirer ?`,
+    confirmLabel:'Retirer ne pas déranger',
+    danger:true,
+    onConfirm: async ()=>{
+      const room = STATE.rooms[num];
+      room.doNotDisturb = false;
+      room.doNotDisturbBy = null;
+      room.doNotDisturbById = null;
+      await saveAndRender();
+    }
+  });
 }
 
 function onStaffSelfAssign(num){
