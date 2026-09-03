@@ -177,6 +177,12 @@
   .room-card.is-done .pill.pink{background:var(--blanc);color:var(--blanc-ink);box-shadow:0 0 0 1.5px rgba(255,255,255,.7);}
   .room-card.is-done .check-mark.done{background:#fff;border-color:#fff;color:var(--done);}
   .room-card.is-done::before{border-color:var(--done);}
+  .room-card.is-done.is-dnd{background:linear-gradient(180deg, #DCE0DE 0%, #EDEFEE 100%);border-color:#AEB6B2;opacity:1;}
+  .room-card.is-done.is-dnd .room-num, .room-card.is-done.is-dnd .room-sub{color:var(--ink);}
+  .room-card.is-done.is-dnd .pill{background:rgba(255,255,255,.6);color:var(--ink);}
+  .room-card.is-done.is-dnd .pill.yellow{background:var(--recouche);color:var(--recouche-ink);box-shadow:none;}
+  .room-card.is-done.is-dnd .check-mark.done{background:var(--done);border-color:var(--done);color:#fff;}
+  .room-card.is-done.is-dnd::before{border-color:#AEB6B2;}
   .room-card.is-unavailable{background:var(--unavailable);border-color:var(--unavailable);opacity:1;}
   .room-card.is-unavailable .room-num, .room-card.is-unavailable .room-sub{color:#fff;}
   .room-card.is-unavailable .pill{background:rgba(255,255,255,.28);color:#fff;}
@@ -691,7 +697,11 @@ async function persist(force){
     return; // rien à synchroniser (ne devrait pas arriver, mais évite une écriture inutile)
   }
 
+  let blockedDndRooms = [];
+  let revertedDoneRooms = [];
   const merged = await db.runTransaction(async (tx)=>{
+    blockedDndRooms = []; // réinitialisés à chaque tentative (une transaction peut être rejouée)
+    revertedDoneRooms = [];
     const snap = await tx.get(STATE_DOC);
     let serverState;
     if(snap.exists && snap.data().payload){
@@ -702,18 +712,40 @@ async function persist(force){
     changedRooms.forEach(num=>{
       if(!STATE.rooms[num]) return;
       if(!serverState.rooms[num]) serverState.rooms[num] = cloneState(STATE.rooms[num]);
+      const serverRoom = serverState.rooms[num];
       const baselineRoom = baseline.rooms ? baseline.rooms[num] : undefined;
-      roomFieldChanges[num].forEach(field=>{
+      let fields = roomFieldChanges[num];
+      // Garde-fou 1 : une chambre recouche marquée "Ne pas déranger" sur la version la plus fraîche
+      // du serveur ne peut jamais être marquée prête par cette fusion — même si l'appareil qui
+      // enregistre avait une copie locale périmée ne montrant pas encore ce statut (ex. mise à
+      // jour temps réel reçue avec un peu de retard pendant qu'une fenêtre était ouverte).
+      const tryingToMarkDone = fields.includes('status') && STATE.rooms[num].status==='done';
+      const alsoClearingDnd = fields.includes('doNotDisturb') && STATE.rooms[num].doNotDisturb===false;
+      if(tryingToMarkDone && serverRoom.type==='recouche' && serverRoom.doNotDisturb && !alsoClearingDnd){
+        fields = fields.filter(f=>!['status','doneBy','doneById','doneAt'].includes(f));
+        blockedDndRooms.push(num);
+      }
+      fields.forEach(field=>{
         if(field==='assignedTo'){
-          serverState.rooms[num].assignedTo = mergeIdSet(
-            serverState.rooms[num].assignedTo,
+          serverRoom.assignedTo = mergeIdSet(
+            serverRoom.assignedTo,
             baselineRoom ? baselineRoom.assignedTo : [],
             STATE.rooms[num].assignedTo
           );
         } else {
-          serverState.rooms[num][field] = STATE.rooms[num][field];
+          serverRoom[field] = STATE.rooms[num][field];
         }
       });
+      // Garde-fou 2 (symétrique) : si on vient de poser "Ne pas déranger" et que la version la plus
+      // fraîche du serveur montre la chambre "prête" (faite entre-temps par quelqu'un d'autre, ou
+      // déjà prête localement sans que ce même geste ne l'ait explicitement repassée "à faire"), on
+      // la repasse "à faire" au même moment — cette combinaison n'est jamais autorisée.
+      const justSetDnd = fields.includes('doNotDisturb') && STATE.rooms[num].doNotDisturb===true;
+      if(justSetDnd && serverRoom.status==='done' && !fields.includes('status')){
+        serverRoom.status = 'todo';
+        serverRoom.doneBy = null; serverRoom.doneById = null; serverRoom.doneAt = null;
+        revertedDoneRooms.push(num);
+      }
     });
     if(staffChanged) serverState.staff = mergeMemberList(serverState.staff, baseline.staff, STATE.staff);
     if(laundryStaffChanged) serverState.laundryStaff = mergeMemberList(serverState.laundryStaff, baseline.laundryStaff, STATE.laundryStaff);
@@ -727,6 +759,12 @@ async function persist(force){
   STATE = normalizeState(merged);
   SYNCED_SNAPSHOT = cloneState(STATE);
   resyncCurrentProfiles();
+  if(blockedDndRooms.length){
+    showToast(`Chambre${blockedDndRooms.length>1?'s':''} ${blockedDndRooms.join(', ')} : passée${blockedDndRooms.length>1?'s':''} en « Ne pas déranger » entre-temps, elle${blockedDndRooms.length>1?'s':''} n'${blockedDndRooms.length>1?'ont':'a'} pas été marquée${blockedDndRooms.length>1?'s':''} prête${blockedDndRooms.length>1?'s':''}.`);
+  }
+  if(revertedDoneRooms.length){
+    showToast(`Chambre${revertedDoneRooms.length>1?'s':''} ${revertedDoneRooms.join(', ')} : remise${revertedDoneRooms.length>1?'s':''} « à faire » car marquée${revertedDoneRooms.length>1?'s':''} « Ne pas déranger » entre-temps.`);
+  }
 }
 
 let SAVING = false;
@@ -1774,6 +1812,11 @@ async function bulkSetDoNotDisturb(val){
     r.doNotDisturb = val;
     r.doNotDisturbBy = val ? actorLabel : null;
     r.doNotDisturbById = null;
+    if(val && r.status==='done'){
+      // Une chambre "Ne pas déranger" ne peut pas rester marquée prête.
+      r.status = 'todo';
+      r.doneBy = null; r.doneById = null; r.doneAt = null;
+    }
   });
   await saveAndRender();
   if(skipped) showToast(`Ne pas déranger ${val?'appliqué':'retiré'} (${skipped} chambre(s) non « recouche » ignorée(s)).`);
@@ -2252,6 +2295,11 @@ function renderModal(){
         if(r.doNotDisturb){
           r.doNotDisturbBy = VIEW==='reception' ? 'Réception' : 'Admin';
           r.doNotDisturbById = null;
+          if(r.status==='done'){
+            // Une chambre "Ne pas déranger" ne peut pas rester marquée prête.
+            r.status = 'todo';
+            r.doneBy = null; r.doneById = null; r.doneAt = null;
+          }
         } else {
           r.doNotDisturbBy = null;
           r.doNotDisturbById = null;
@@ -2686,6 +2734,13 @@ function onToggleDoNotDisturb(num){
         room.doNotDisturb = true;
         room.doNotDisturbBy = CURRENT_STAFF.name;
         room.doNotDisturbById = CURRENT_STAFF.id;
+        if(room.status==='done'){
+          // Une chambre "Ne pas déranger" ne peut pas rester marquée prête : la combinaison n'a
+          // pas de sens (le client ne veut justement pas qu'on y soit entré), donc on la repasse
+          // "à faire".
+          room.status = 'todo';
+          room.doneBy = null; room.doneById = null; room.doneAt = null;
+        }
         await saveAndRender();
       }
     });
