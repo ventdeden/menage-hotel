@@ -1749,10 +1749,15 @@ async function performResetDay(){
     room.doneById=null;
     room.doneAt=null;
     room.released=false;
-    room.linenCollected=false;
-    room.linenCollectedBy=null;
-    room.linenCollectedById=null;
-    room.linenCollectedAt=null;
+    // Une chambre dépouillée puis mise indisponible et jamais refaite (pas passée "prête") garde son
+    // état "linge collecté" d'un jour à l'autre : elle n'est pas redemandée à la collecte du linge.
+    // Dès qu'elle est refaite (prête) ou remise à disposition, la réinitialisation normale s'applique.
+    if(!(keepUnavailable && room.linenCollected===true)){
+      room.linenCollected=false;
+      room.linenCollectedBy=null;
+      room.linenCollectedById=null;
+      room.linenCollectedAt=null;
+    }
     room.receptionNote=null;
     room.reprise=false;
     room.doNotDisturb=false;
