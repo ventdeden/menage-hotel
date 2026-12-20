@@ -408,7 +408,11 @@ const BUILDINGS = [
   {letter:'C', from:148, to:160},
   {letter:'D', from:161, to:168},
   {letter:'E', from:169, to:175},
+  {letter:'P', name:'Maison dans les Pins', from:201, to:201},
 ];
+function buildingLabel(b){ return b.name ? b.name : 'Bâtiment '+b.letter; }
+function buildingRange(b){ return b.from===b.to ? String(b.from) : b.from+'–'+b.to; }
+function buildingByLetter(l){ return BUILDINGS.find(b=>b.letter===l); }
 
 function buildDefaultRooms(){
   const rooms = {};
@@ -434,6 +438,7 @@ function buildDefaultRooms(){
         linenCollectedBy: null,  // nom (snapshot) de la personne qui a collecté le linge
         linenCollectedById: null,// id de la personne de l'équipe linge
         linenCollectedAt: null,  // ISO string
+        linenCarryOver: false,   // true = chambre à blanc de la veille dont le linge n'a pas été collecté (reste à vider)
         receptionNote: null,     // commentaire de la réception pour l'équipe ménage / l'équipe linge
         reprise: false,        // chambre "à blanc" repassée/recontrôlée par la réception (étoile jaune)
         doNotDisturb: false,   // chambre "recouche" à ne pas déranger : le ménage ne peut pas la marquer prête (croix rouge)
@@ -528,6 +533,7 @@ function normalizeState(state){
     if(!('linenCollectedBy' in r)) r.linenCollectedBy = null;
     if(!('linenCollectedById' in r)) r.linenCollectedById = null;
     if(!('linenCollectedAt' in r)) r.linenCollectedAt = null;
+    if(typeof r.linenCarryOver !== 'boolean') r.linenCarryOver = false;
     if(!('receptionNote' in r)) r.receptionNote = null;
     if(typeof r.reprise !== 'boolean') r.reprise = false;
     if(typeof r.doNotDisturb !== 'boolean') r.doNotDisturb = false;
@@ -651,7 +657,7 @@ function mergeIdSet(serverArr, baselineArr, currentArr){
    quelqu'un d'autre sur cette même chambre (ex. un problème technique signalé pendant qu'une
    autre personne assigne la chambre). */
 const ROOM_FIELDS = ['building','type','status','assignedTo','doneBy','doneById','doneAt','released',
-  'techIssue','linenCollected','linenCollectedBy','linenCollectedById','linenCollectedAt',
+  'techIssue','linenCollected','linenCollectedBy','linenCollectedById','linenCollectedAt','linenCarryOver',
   'receptionNote','unavailableBy','unavailableById','unavailableAt','reprise','doNotDisturb','doNotDisturbBy','doNotDisturbById'];
 
 /* Renvoie la liste des champs d'une chambre qui diffèrent entre deux copies (baseline / actuelle). */
@@ -1274,7 +1280,7 @@ function renderAdminDashboard(app, role){
         <div class="grow">
           <select id="filter-building">
             <option value="ALL">Tous les bâtiments</option>
-            ${BUILDINGS.map(b=>`<option value="${b.letter}" ${ADMIN_FILTER_BUILDING===b.letter?'selected':''}>Bâtiment ${b.letter} (${b.from}–${b.to})</option>`).join('')}
+            ${BUILDINGS.map(b=>`<option value="${b.letter}" ${ADMIN_FILTER_BUILDING===b.letter?'selected':''}>${buildingLabel(b)} (${buildingRange(b)})</option>`).join('')}
           </select>
         </div>
         <button class="btn ${SELECT_MODE?'':'secondary'}" id="toggle-select">${SELECT_MODE? 'Terminer la sélection' : 'Sélection multiple'}</button>
@@ -1742,6 +1748,10 @@ async function performResetDay(){
     // pour la journée suivante (ainsi que le motif/qui l'a marquée), jusqu'à ce qu'une équipe
     // la remette explicitement à disposition. Tous les autres statuts repartent à "à faire".
     const keepUnavailable = room.status === 'unavailable';
+    // Chambre à blanc dont le linge n'a pas été collecté (ou déjà reportée la veille et toujours non
+    // collectée) : elle reste "à vider" le lendemain sur la session collecte du linge.
+    const carryLinen = (room.type==='blanc' || room.linenCarryOver===true) && room.linenCollected!==true;
+    room.linenCarryOver = carryLinen;
     room.status = keepUnavailable ? 'unavailable' : 'todo';
     room.type=null;
     room.assignedTo=[];
@@ -1923,8 +1933,8 @@ function renderRoomGroups(container, groups, {isAdmin, mode, roomsSource}){
       <div class="building-group">
         <div class="building-title">
           <div class="letter">${b.letter}</div>
-          <h3>Bâtiment ${b.letter}</h3>
-          <span class="count">${b.from}–${b.to} · ${doneCount}/${nums.length} prêtes</span>
+          <h3>${escapeHtml(buildingLabel(b))}</h3>
+          <span class="count">${buildingRange(b)} · ${doneCount}/${nums.length} prêtes</span>
         </div>
         <div class="room-grid" data-building="${b.letter}"></div>
       </div>
@@ -1994,7 +2004,8 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
   mode = mode || (isAdmin ? 'admin' : 'staff');
   const historic = mode === 'history';
   const r = roomOverride || STATE.rooms[num];
-  const typeClass = r.type==='recouche' ? 'type-recouche' : r.type==='blanc' ? 'type-blanc' : '';
+  const carryShown = (mode==='linen' && r.linenCarryOver===true && !r.type);
+  const typeClass = r.type==='recouche' ? 'type-recouche' : (r.type==='blanc' || carryShown) ? 'type-blanc' : '';
   const doneClass = (mode!=='linen' && r.status==='done') ? 'is-done' : '';
   const unavailableClass = (mode!=='linen' && r.status==='unavailable') ? 'is-unavailable' : '';
   const dndClass = (r.type==='recouche' && r.doNotDisturb) ? 'is-dnd' : '';
@@ -2011,7 +2022,7 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
   if(mode==='linen'){
     sub = r.linenCollected
       ? `${linenBagIcon(12)} Vidée par ${escapeHtml(r.linenCollectedBy||'')} · ${timeStr(r.linenCollectedAt)}`
-      : 'Linge à collecter';
+      : (r.linenCarryOver ? 'Linge à collecter · reportée de la veille' : 'Linge à collecter');
   } else if(r.status==='done'){
     sub = `✓ ${escapeHtml(r.doneBy||'')} · ${timeStr(r.doneAt)}`;
   } else if(r.status==='unavailable'){
@@ -2076,7 +2087,7 @@ function roomCardHtml(num, isAdmin, mode, roomOverride){
         ${noteDropdown}
       </div>
       <div class="room-foot">
-        ${r.type==='recouche' ? '<span class="pill yellow">Recouche</span>' : r.type==='blanc' ? '<span class="pill pink">À blanc</span>' : '<span class="pill neutral">—</span>'}
+        ${r.type==='recouche' ? '<span class="pill yellow">Recouche</span>' : (r.type==='blanc' || carryShown) ? '<span class="pill pink">À blanc</span>' : '<span class="pill neutral">—</span>'}
         ${(r.type==='blanc' && r.reprise) ? '<span class="reprise-star" title="Chambre reprise">⭐</span>' : ''}
         ${(r.type==='recouche' && r.doNotDisturb) ? `<span class="dnd-cross" title="Ne pas déranger${r.doNotDisturbBy ? ' · posé par '+escapeHtml(r.doNotDisturbBy) : ''}">✕</span>` : ''}
         <div class="check-mark ${checkMarkClass}">${checkMarkSymbol}</div>
@@ -2136,7 +2147,7 @@ function renderModal(){
       <div class="modal">
         <button class="close-x" id="modal-close">✕</button>
         <h3>Chambre ${num}</h3>
-        <div class="room-tag">Bâtiment ${r.building}</div>
+        <div class="room-tag">${escapeHtml(buildingLabel(buildingByLetter(r.building) || {letter:r.building}))}</div>
 
         <div class="group-label">Type de nettoyage</div>
         <div class="type-row">
@@ -2562,11 +2573,18 @@ function renderLaundryDashboard(app){
   SELECT_MODE = false;
   SELECTED_ROOMS.clear();
 
-  const filterFn = (num, r) => r.type==='blanc' && r.released===true;
+  // Affichées : chambres à blanc libérées aujourd'hui + chambres à blanc de la veille restées à vider.
+  const filterFn = (num, r) => (r.type==='blanc' && r.released===true) || (r.linenCarryOver===true && !r.linenCollected);
   const groups = roomsByBuilding(filterFn);
   const eligibleNums = Object.keys(STATE.rooms).filter(n=>filterFn(n, STATE.rooms[n]));
   const total = eligibleNums.length;
   const collected = eligibleNums.filter(n=>STATE.rooms[n].linenCollected).length;
+  // Total à vider : toutes les chambres à blanc définies par la réception (libérées ou non) + celles de
+  // la veille, dont le linge n'a pas encore été collecté.
+  const toEmpty = Object.keys(STATE.rooms).filter(n=>{
+    const r = STATE.rooms[n];
+    return (r.type==='blanc' || r.linenCarryOver===true) && !r.linenCollected;
+  }).length;
   const pct = total ? Math.round(collected/total*100) : 0;
 
   app.innerHTML = `
@@ -2587,6 +2605,7 @@ function renderLaundryDashboard(app){
     <main>
       <div class="stats-row">
         <div class="stat-card"><div class="num">${collected}/${total}</div><div class="lbl">Chambres vidées</div></div>
+        <div class="stat-card"><div class="num">${toEmpty}</div><div class="lbl">Chambres à vider</div></div>
         <div class="stat-card"><div class="num">${pct}%</div><div class="lbl">Progression</div>
           <div class="progress-bar" style="margin-top:8px;"><div style="width:${pct}%"></div></div>
         </div>
@@ -2594,12 +2613,13 @@ function renderLaundryDashboard(app){
 
       <div class="legend">
         <span><i style="background:var(--blanc)"></i> À blanc (client parti)</span>
+        <span>↺ Reportée de la veille</span>
         <span><i style="background:var(--released)"></i> Libérée (accès autorisé)</span>
         <span><i style="background:var(--accent)"></i> Linge collecté</span>
         <span>⭐ Chambre reprise</span>
       </div>
 
-      <p class="sub" style="margin:-4px 0 18px;">Seules les chambres à blanc et libérées par la réception apparaissent ici. Cliquez sur une chambre une fois le linge collecté.</p>
+      <p class="sub" style="margin:-4px 0 18px;">Seules les chambres à blanc libérées par la réception, et celles de la veille encore à vider, apparaissent ici. Cliquez sur une chambre une fois le linge collecté.</p>
 
       <div id="rooms-container"></div>
     </main>
