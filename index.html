@@ -308,6 +308,11 @@
     box-shadow:0 30px 60px -20px rgba(0,0,0,.35);
     position:relative;margin:20px auto;
   }
+  .modal.modal-wide{max-width:900px;padding:22px 24px 26px;}
+  .modal.modal-wide #modal-panel-body{padding-top:2px;}
+  .modal.modal-wide .section-title{padding-right:34px;}
+  .issue-num{font-family:var(--mono);font-weight:700;font-size:15px;background:var(--ink);color:#fff;border-radius:8px;padding:6px 10px;min-width:52px;text-align:center;}
+  .issue-row{align-items:center;}
   .modal h3{margin:0 0 4px;font-size:17px;}
   .modal .room-tag{font-family:var(--mono);color:var(--ink-soft);font-size:13px;margin-bottom:16px;}
   .modal .group-label{font-size:12px;font-weight:700;color:var(--ink-soft);margin:14px 0 8px;text-transform:uppercase;letter-spacing:.05em;}
@@ -491,6 +496,7 @@ let PIN_BUFFER = '';
 let CURRENT_STAFF = null;   // logged-in staff object
 let PENDING_LAUNDRY = null; // équipe collecte du linge — profil en cours de connexion
 let CURRENT_LAUNDRY = null; // équipe collecte du linge — profil connecté
+let MODAL_BACK = null;     // fenêtre « parent » (ex. panneau Ménage) à rouvrir quand une confirmation/saisie ouverte par-dessus se ferme
 let MODAL = null;           // {type:'room', roomNum} | {type:'addStaff'} | null
 let SELECT_MODE = false;
 let SELECTED_ROOMS = new Set();
@@ -575,6 +581,7 @@ async function loadState(){
     }
     LOADING = false;
     LOAD_ERROR = false;
+    restoreSession();
     startRealtimeSync();
   }catch(e){
     // Erreur de lecture (réseau, connexion perdue, etc.) : on ne réinitialise JAMAIS les
@@ -587,6 +594,7 @@ async function loadState(){
         SYNCED_SNAPSHOT = cloneState(STATE);
         LOADING = false;
         LOAD_ERROR = false;
+        restoreSession();
         startRealtimeSync();
         return;
       }
@@ -629,6 +637,44 @@ function mergeMemberList(serverArr, baselineArr, currentArr){
 
 /* Recale CURRENT_STAFF / CURRENT_LAUNDRY sur la nouvelle référence STATE après un remplacement
    complet de l'objet STATE (fusion serveur, ou mise à jour temps réel reçue d'un autre appareil). */
+/* ---- Mémorisation de la session (sur cet appareil) ----
+   Permet de rester connecté à son espace (admin, réception, ménage, linge) après un rechargement
+   de la page ou la réouverture de l'application (téléphone éteint/rallumé...). Seuls le rôle et
+   l'identifiant du membre sont mémorisés (jamais le code). Le bouton de déconnexion de l'espace,
+   ou la déconnexion de l'établissement, efface cette mémoire. */
+const SESSION_KEY = 'menage-vep-session-v1';
+function saveSession(){
+  try{
+    if(VIEW==='admin' || VIEW==='reception'){
+      localStorage.setItem(SESSION_KEY, JSON.stringify({view:VIEW}));
+    } else if(VIEW==='staff' && CURRENT_STAFF){
+      localStorage.setItem(SESSION_KEY, JSON.stringify({view:'staff', id:CURRENT_STAFF.id}));
+    } else if(VIEW==='laundry' && CURRENT_LAUNDRY){
+      localStorage.setItem(SESSION_KEY, JSON.stringify({view:'laundry', id:CURRENT_LAUNDRY.id}));
+    } else if(VIEW==='start'){
+      localStorage.removeItem(SESSION_KEY);
+    }
+  }catch(e){ /* stockage indisponible (navigation privée...) : on ignore */ }
+}
+function clearSavedSession(){
+  try{ localStorage.removeItem(SESSION_KEY); }catch(e){}
+}
+/* À appeler une seule fois après le premier chargement des données : rouvre l'espace mémorisé. */
+function restoreSession(){
+  let saved = null;
+  try{ saved = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); }catch(e){ saved = null; }
+  if(!saved || !saved.view) return;
+  if(saved.view==='admin' || saved.view==='reception'){
+    VIEW = saved.view;
+  } else if(saved.view==='staff'){
+    const m = STATE.staff.find(x=>x.id===saved.id);
+    if(m){ CURRENT_STAFF = m; VIEW = 'staff'; } else clearSavedSession();
+  } else if(saved.view==='laundry'){
+    const m = STATE.laundryStaff.find(x=>x.id===saved.id);
+    if(m){ CURRENT_LAUNDRY = m; VIEW = 'laundry'; } else clearSavedSession();
+  }
+}
+
 function resyncCurrentProfiles(){
   if(CURRENT_STAFF){
     const fresh = STATE.staff.find(s=>s.id===CURRENT_STAFF.id);
@@ -878,6 +924,7 @@ function render(){
     document.getElementById('retry-load-btn').onclick = retryLoadState;
     return;
   }
+  saveSession();
   if(VIEW==='start') return renderStart(app);
   if(VIEW==='admin-pin') return renderAdminPin(app);
   if(VIEW==='reception-pin') return renderReceptionPin(app);
@@ -994,7 +1041,17 @@ function renderStart(app){
       </div>
     </div>
   </div>`;
-  document.getElementById('auth-logout-link').onclick = (e)=>{ e.preventDefault(); auth.signOut(); };
+  document.getElementById('auth-logout-link').onclick = (e)=>{
+    e.preventDefault();
+    openConfirmModal({
+      title:'Se déconnecter ?',
+      message:"Cet appareil sera déconnecté de l'établissement. Pour utiliser de nouveau l'application, il faudra ressaisir l'e-mail et le mot de passe de l'hôtel.",
+      confirmLabel:'Se déconnecter',
+      cancelLabel:'Annuler',
+      danger:true,
+      onConfirm: ()=>{ auth.signOut(); }
+    });
+  };
   document.getElementById('go-admin').onclick = ()=>{ PIN_BUFFER=''; VIEW='admin-pin'; render(); };
   document.getElementById('go-reception').onclick = ()=>{ PIN_BUFFER=''; VIEW='reception-pin'; render(); };
   document.getElementById('go-staff').onclick = ()=>{
@@ -1249,6 +1306,7 @@ function renderAdminDashboard(app, role){
         ${!isReception ? `<button class="btn secondary" id="manage-credentials-btn">Admin/Réception</button>` : ''}
         <button class="btn secondary" id="manage-laundry-btn">Collecte du linge (${STATE.laundryStaff.length})</button>
         <button class="btn secondary" id="history-btn">Historique</button>
+        <button class="btn secondary" id="issues-btn">Problèmes techniques${techIssueCount()?` (${techIssueCount()})`:''}</button>
         <button class="btn danger" id="reset-day-btn">Réinitialiser la journée</button>
         <button class="btn ghost icon-only" id="logout-btn" title="Se déconnecter" aria-label="Se déconnecter">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
@@ -1346,10 +1404,6 @@ function renderAdminDashboard(app, role){
         </div>
       </div>` : ''}
 
-      <div class="card-panel" id="staff-panel" style="display:none;"></div>
-      ${!isReception ? `<div class="card-panel" id="credentials-panel" style="display:none;"></div>` : ''}
-      <div class="card-panel" id="laundry-staff-panel" style="display:none;"></div>
-      <div class="card-panel" id="history-panel" style="display:none;"></div>
 
       <div id="rooms-container"></div>
     </main>
@@ -1360,39 +1414,14 @@ function renderAdminDashboard(app, role){
   document.getElementById('filter-building').onchange = (e)=>{ ADMIN_FILTER_BUILDING = e.target.value; render(); };
   document.getElementById('toggle-select').onclick = ()=>{ SELECT_MODE=!SELECT_MODE; SELECTED_ROOMS.clear(); render(); };
 
-  const staffPanel = document.getElementById('staff-panel');
-  let staffPanelOpen = false;
-  document.getElementById('manage-staff-btn').onclick = ()=>{
-    staffPanelOpen = !staffPanelOpen;
-    staffPanel.style.display = staffPanelOpen ? 'block':'none';
-    if(staffPanelOpen) renderStaffPanel(staffPanel, isReception);
-  };
-
+  // Ménage, Collecte du linge et Historique s'ouvrent dans une fenêtre pop-up (pas besoin de remonter en haut de page).
+  document.getElementById('manage-staff-btn').onclick = ()=>openPanelModal('staff', role);
   if(!isReception){
-    const credentialsPanel = document.getElementById('credentials-panel');
-    let credentialsPanelOpen = false;
-    document.getElementById('manage-credentials-btn').onclick = ()=>{
-      credentialsPanelOpen = !credentialsPanelOpen;
-      credentialsPanel.style.display = credentialsPanelOpen ? 'block':'none';
-      if(credentialsPanelOpen) renderCredentialsPanel(credentialsPanel);
-    };
+    document.getElementById('manage-credentials-btn').onclick = ()=>openPanelModal('credentials', role);
   }
-
-  const laundryPanel = document.getElementById('laundry-staff-panel');
-  let laundryPanelOpen = false;
-  document.getElementById('manage-laundry-btn').onclick = ()=>{
-    laundryPanelOpen = !laundryPanelOpen;
-    laundryPanel.style.display = laundryPanelOpen ? 'block':'none';
-    if(laundryPanelOpen) renderLaundryStaffPanel(laundryPanel, isReception);
-  };
-
-  const historyPanel = document.getElementById('history-panel');
-  let historyPanelOpen = false;
-  document.getElementById('history-btn').onclick = ()=>{
-    historyPanelOpen = !historyPanelOpen;
-    historyPanel.style.display = historyPanelOpen ? 'block':'none';
-    if(historyPanelOpen) renderHistoryPanel(historyPanel, role);
-  };
+  document.getElementById('manage-laundry-btn').onclick = ()=>openPanelModal('laundry', role);
+  document.getElementById('history-btn').onclick = ()=>openPanelModal('history', role);
+  document.getElementById('issues-btn').onclick = ()=>openPanelModal('issues', role);
 
   if(SELECT_MODE){
     document.getElementById('bulk-yellow').onclick = ()=>bulkSetType('recouche');
@@ -1528,6 +1557,51 @@ function renderTeamPanel(panel, isReception, cfg){
     await saveAndRender();
     renderTeamPanel(panel, isReception, cfg);
   };
+}
+
+/* Nombre de chambres ayant un problème technique déclaré. */
+function techIssueCount(){
+  return Object.values(STATE.rooms).filter(r=>r.techIssue).length;
+}
+
+/* Liste complète des problèmes techniques déclarés (admin, réception, collecte du linge), avec
+   suppression de chaque problème après confirmation. */
+function renderIssuesPanel(panel){
+  const nums = Object.keys(STATE.rooms).filter(n=>STATE.rooms[n].techIssue).sort((a,b)=>Number(a)-Number(b));
+  panel.innerHTML = `
+    <div class="section-title">Problèmes techniques${nums.length?` (${nums.length})`:''}</div>
+    ${nums.length===0
+      ? `<div class="info-line">Aucun problème technique déclaré pour le moment.</div>`
+      : `<div id="issues-list">${nums.map(n=>{
+          const r = STATE.rooms[n];
+          const b = buildingByLetter(r.building);
+          return `
+          <div class="staff-row issue-row">
+            <div class="issue-num">${n}</div>
+            <div class="name" style="flex:1;min-width:0;">
+              <div style="white-space:normal;word-break:break-word;">${escapeHtml(r.techIssue)}</div>
+              <div style="font-size:12px;color:var(--ink-soft);font-weight:400;">${escapeHtml(b ? buildingLabel(b) : 'Bâtiment '+r.building)}</div>
+            </div>
+            <button class="btn ghost" data-issue-del="${n}">Supprimer</button>
+          </div>`;}).join('')}</div>`}
+  `;
+  panel.querySelectorAll('[data-issue-del]').forEach(btn=>{
+    btn.onclick = ()=>{
+      const num = btn.dataset.issueDel;
+      openConfirmModal({
+        title:`Supprimer le problème technique ?`,
+        message:`Chambre ${num} : « ${STATE.rooms[num].techIssue} »\n\nLe problème sera retiré de la chambre.`,
+        confirmLabel:'Supprimer',
+        cancelLabel:'Annuler',
+        danger:true,
+        onConfirm: async ()=>{
+          STATE.rooms[num].techIssue = null;
+          await saveAndRender();
+          showToast(`Problème technique retiré pour la chambre ${num}.`);
+        }
+      });
+    };
+  });
 }
 
 function renderStaffPanel(panel, isReception){ renderTeamPanel(panel, isReception, STAFF_TEAM_CFG); }
@@ -1691,6 +1765,7 @@ async function renderHistoryPanel(panel, role){
     delBtn.onclick = ()=>{
       const dates = checks.filter(c=>c.checked).map(c=>c.value);
       if(dates.length===0) return;
+      rememberParentModal();
       MODAL = {type:'confirmDeleteHistory', dates};
       POLLING_PAUSED = true;
       renderModal();
@@ -2105,8 +2180,12 @@ function openRoomModal(num){
   renderModal();
 }
 function closeModal(){
-  MODAL = null;
-  POLLING_PAUSED = false;
+  // Si une confirmation / saisie avait été ouverte depuis un panneau (Ménage, Linge, Historique),
+  // on revient sur ce panneau, rafraîchi, au lieu de tout fermer.
+  const back = MODAL_BACK;
+  MODAL_BACK = null;
+  MODAL = back;
+  POLLING_PAUSED = !!back;
   render();
   renderModal(); // retire l'overlay du DOM (render() ne touche pas à #modal-overlay)
 }
@@ -2140,6 +2219,22 @@ function renderModal(){
       await performResetDay();
       closeModal();
     };
+  } else if(MODAL.type==='panel'){
+    overlay.innerHTML = `
+      <div class="modal modal-wide">
+        <button class="close-x" id="modal-close" aria-label="Fermer">✕</button>
+        <div id="modal-panel-body"></div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    document.getElementById('modal-close').onclick = closeModal;
+    const body = document.getElementById('modal-panel-body');
+    const isReception = MODAL.role === 'reception';
+    if(MODAL.kind==='staff') renderStaffPanel(body, isReception);
+    else if(MODAL.kind==='laundry') renderLaundryStaffPanel(body, isReception);
+    else if(MODAL.kind==='history') renderHistoryPanel(body, MODAL.role);
+    else if(MODAL.kind==='credentials') renderCredentialsPanel(body);
+    else if(MODAL.kind==='issues') renderIssuesPanel(body);
   } else if(MODAL.type==='room'){
     const num = MODAL.num;
     const r = STATE.rooms[num];
@@ -2485,7 +2580,20 @@ function renderModal(){
 
 /* Ouvre une fenêtre de confirmation (oui/annuler) cohérente avec le reste de l'appli,
    à la place de window.confirm(). onConfirm peut être async. */
+/* Ouvre le panneau Ménage / Collecte du linge / Historique dans une fenêtre pop-up. */
+function openPanelModal(kind, role){
+  MODAL_BACK = null;
+  MODAL = {type:'panel', kind, role: role || 'admin'};
+  POLLING_PAUSED = true;
+  renderModal();
+}
+/* Mémorise le panneau ouvert pour y revenir après une confirmation / saisie ouverte par-dessus. */
+function rememberParentModal(){
+  MODAL_BACK = (MODAL && MODAL.type==='panel') ? MODAL : null;
+}
+
 function openConfirmModal({title, message, confirmLabel, cancelLabel, danger, onConfirm, onSuccess, onCancel}){
+  rememberParentModal();
   MODAL = {type:'confirm', title, message, confirmLabel, cancelLabel, danger, onConfirm, onSuccess, onCancel};
   renderModal();
 }
@@ -2494,6 +2602,7 @@ function openConfirmModal({title, message, confirmLabel, cancelLabel, danger, on
    à la place de window.prompt(). onConfirm(values) doit retourner {error:'...'} pour rester
    sur la fenêtre avec un message d'erreur, ou ne rien retourner en cas de succès. */
 function openPromptModal({title, description, fields, confirmLabel, cancelLabel, danger, onConfirm, onSuccess, onCancel}){
+  rememberParentModal();
   MODAL = {type:'prompt', title, description, fields: (fields||[]).map(f=>({...f})), confirmLabel, cancelLabel, danger, onConfirm, onSuccess, onCancel, errorMsg:null};
   renderModal();
 }
@@ -2579,12 +2688,14 @@ function renderLaundryDashboard(app){
   const eligibleNums = Object.keys(STATE.rooms).filter(n=>filterFn(n, STATE.rooms[n]));
   const total = eligibleNums.length;
   const collected = eligibleNums.filter(n=>STATE.rooms[n].linenCollected).length;
-  // Total à vider : toutes les chambres à blanc définies par la réception (libérées ou non) + celles de
-  // la veille, dont le linge n'a pas encore été collecté.
-  const toEmpty = Object.keys(STATE.rooms).filter(n=>{
+  // Total « Chambres à vider » = total de la carte « Chambres vidées » (chambres à blanc libérées + chambres
+  // reportées de la veille, collectées ou non) + les chambres à blanc pas encore libérées (donc pas encore
+  // comptées dans ce total).
+  const notYetReleased = Object.keys(STATE.rooms).filter(n=>{
     const r = STATE.rooms[n];
-    return (r.type==='blanc' || r.linenCarryOver===true) && !r.linenCollected;
+    return r.type==='blanc' && r.released!==true && !filterFn(n, r);
   }).length;
+  const toEmpty = total + notYetReleased;
   const pct = total ? Math.round(collected/total*100) : 0;
 
   app.innerHTML = `
@@ -2594,6 +2705,7 @@ function renderLaundryDashboard(app){
         <div class="meta"><b>${escapeHtml(CURRENT_LAUNDRY.name)}</b><br><span>${todayStr()}</span></div>
       </div>
       <div class="actions">
+        <button class="btn secondary" id="issues-btn">Problèmes techniques${techIssueCount()?` (${techIssueCount()})`:''}</button>
         <button class="btn ghost icon-only" id="change-pin-btn" title="Modifier mon code" aria-label="Modifier mon code">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L21 7l-3-3m-3.5 3.5L17 4"/></svg>
         </button>
@@ -2625,6 +2737,7 @@ function renderLaundryDashboard(app){
     </main>
   `;
   document.getElementById('change-pin-btn').onclick = onChangeOwnLaundryPin;
+  document.getElementById('issues-btn').onclick = ()=>openPanelModal('issues', 'laundry');
   document.getElementById('logout-btn').onclick = ()=>{ CURRENT_LAUNDRY=null; VIEW='start'; render(); };
 
   renderRoomGroups(document.getElementById('rooms-container'), groups, {isAdmin:false, mode:'linen'});
@@ -2912,6 +3025,8 @@ auth.onAuthStateChanged(async (user)=>{
   if(!user){
     // Session terminée (ou jamais commencée) : on repart d'un état propre pour le prochain login.
     STATE_LOADED_ONCE = false;
+    clearSavedSession();
+    VIEW = 'start'; CURRENT_STAFF = null; CURRENT_LAUNDRY = null;
     LOADING = true;
     REALTIME_STARTED = false;
   }
