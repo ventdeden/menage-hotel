@@ -1825,7 +1825,7 @@ async function performResetDay(){
     const keepUnavailable = room.status === 'unavailable';
     // Chambre à blanc dont le linge n'a pas été collecté (ou déjà reportée la veille et toujours non
     // collectée) : elle reste "à vider" le lendemain sur la session collecte du linge.
-    const carryLinen = (room.type==='blanc' || room.linenCarryOver===true) && room.linenCollected!==true;
+    const carryLinen = (room.type==='blanc' || room.linenCarryOver===true) && room.linenCollected!==true && room.status!=='done';
     room.linenCarryOver = carryLinen;
     room.status = keepUnavailable ? 'unavailable' : 'todo';
     room.type=null;
@@ -2683,7 +2683,7 @@ function renderLaundryDashboard(app){
   SELECTED_ROOMS.clear();
 
   // Affichées : chambres à blanc libérées aujourd'hui + chambres à blanc de la veille restées à vider.
-  const filterFn = (num, r) => (r.type==='blanc' && r.released===true) || (r.linenCarryOver===true && !r.linenCollected);
+  const filterFn = (num, r) => (r.type==='blanc' && r.released===true) || (r.linenCarryOver===true && !r.linenCollected && r.status!=='done');
   const groups = roomsByBuilding(filterFn);
   const eligibleNums = Object.keys(STATE.rooms).filter(n=>filterFn(n, STATE.rooms[n]));
   const total = eligibleNums.length;
